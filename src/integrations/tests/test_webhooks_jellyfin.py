@@ -4380,3 +4380,177 @@ class JellyfinWriteRulesTests(TestCase):
         self.processor.process_payload(second, self.user)
 
         self.assertEqual(Movie.objects.filter(user=self.user).count(), 2)
+
+
+class JellyfinAnimeResolutionTests(TestCase):
+    """Jellyfin PlaybackStop and UserDataSaved resolve TMDB anime onto tracked MAL entries."""
+
+    ANIBRIDGE = {
+        "tmdb_show:13916:s1": {"mal:1535": {"1-37": "1-37"}},
+    }
+    TMDB_META = {
+        "media_id": "13916",
+        "title": "Death Note",
+        "media_type": MediaTypes.TV.value,
+        "source": Sources.TMDB.value,
+        "image": "/dn.jpg",
+        "tvdb_id": None,
+        "season/1": {
+            "episodes": [{"episode_number": 5, "name": "Tactics"}],
+        },
+    }
+    MAL_META = {
+        "media_id": "1535",
+        "title": "Death Note",
+        "media_type": MediaTypes.ANIME.value,
+        "source": Sources.MAL.value,
+        "image": "/dn-mal.jpg",
+        "max_progress": 37,
+    }
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            username="jf-anime-user",
+            password="pw",
+            anime_enabled=True,
+            jellyfin_mark_played_enabled=True,
+            jellyfin_mark_unplayed_enabled=True,
+        )
+        self.mal_item = Item.objects.create(
+            media_id="1535",
+            source=Sources.MAL.value,
+            media_type=MediaTypes.ANIME.value,
+            library_media_type=MediaTypes.ANIME.value,
+            title="Death Note",
+            image="/dn-mal.jpg",
+        )
+        self.anime = Anime.objects.create(
+            user=self.user,
+            item=self.mal_item,
+            status=Status.IN_PROGRESS.value,
+            progress=4,
+        )
+        self.processor = JellyfinWebhookProcessor()
+
+    @patch("app.providers.mal.anime", return_value=MAL_META)
+    @patch("app.providers.tmdb.tv_with_seasons", return_value=TMDB_META)
+    @patch(
+        "integrations.webhooks.anime_mappings.fetch_mapping_data",
+        return_value=ANIBRIDGE,
+    )
+    def test_playback_stop_tmdb_series_resolves_onto_existing_mal_anime(self, *_mocks):
+        payload = {
+            "Event": "PlaybackStop",
+            "PlaybackPositionTicks": 12_000_000_000,
+            "Item": {
+                "Id": "jf-ep-5",
+                "Type": "Episode",
+                "Name": "Tactics",
+                "SeriesName": "Death Note",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 5,
+                "RunTimeTicks": 13_800_000_000,
+                "ProviderIds": {"Tmdb": "13916"},
+                "UserData": {"Played": True},
+            },
+        }
+        self.processor.process_payload(payload, self.user)
+
+        self.anime.refresh_from_db()
+        self.assertEqual(self.anime.progress, 5)
+        self.assertFalse(TV.objects.filter(user=self.user).exists())
+        self.assertFalse(
+            Item.objects.filter(
+                source=Sources.TMDB.value,
+                media_type=MediaTypes.TV.value,
+                media_id="13916",
+            ).exists(),
+        )
+
+    @patch("app.providers.mal.anime", return_value=MAL_META)
+    @patch("app.providers.tmdb.tv_with_seasons", return_value=TMDB_META)
+    @patch(
+        "integrations.webhooks.anime_mappings.fetch_mapping_data",
+        return_value=ANIBRIDGE,
+    )
+    def test_user_data_saved_toggle_played_resolves_onto_existing_mal_anime(
+        self, *_mocks
+    ):
+        payload = {
+            "Event": "UserDataSaved",
+            "SaveReason": "TogglePlayed",
+            "Item": {
+                "Id": "jf-ep-5",
+                "Type": "Episode",
+                "Name": "Tactics",
+                "SeriesName": "Death Note",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 5,
+                "ProviderIds": {"Tmdb": "13916"},
+                "UserData": {"Played": True},
+            },
+        }
+        self.processor.process_payload(payload, self.user)
+
+        self.anime.refresh_from_db()
+        self.assertEqual(self.anime.progress, 5)
+        self.assertFalse(TV.objects.filter(user=self.user).exists())
+
+    @patch(
+        "integrations.webhooks.anime_mappings.fetch_mapping_data",
+        return_value=ANIBRIDGE,
+    )
+    def test_user_data_saved_series_rating_updates_existing_mal_anime(self, *_mocks):
+        payload = {
+            "Event": "UserDataSaved",
+            "SaveReason": "UpdateUserRating",
+            "Item": {
+                "Id": "jf-series-dn",
+                "Type": "Series",
+                "Name": "Death Note",
+                "ProviderIds": {"Tmdb": "13916"},
+                "UserData": {"Rating": 9},
+            },
+        }
+        self.processor.process_payload(payload, self.user)
+
+        self.anime.refresh_from_db()
+        self.assertEqual(self.anime.score, 9)
+        self.assertFalse(TV.objects.filter(user=self.user).exists())
+        self.assertFalse(
+            Item.objects.filter(
+                source=Sources.TMDB.value,
+                media_type=MediaTypes.TV.value,
+                media_id="13916",
+            ).exists(),
+        )
+
+    @patch(
+        "integrations.webhooks.anime_mappings.fetch_mapping_data",
+        return_value=ANIBRIDGE,
+    )
+    def test_user_data_saved_episode_rating_does_not_create_tv_duplicate(self, *_mocks):
+        payload = {
+            "Event": "UserDataSaved",
+            "SaveReason": "UpdateUserRating",
+            "Item": {
+                "Id": "jf-ep-5",
+                "Type": "Episode",
+                "Name": "Tactics",
+                "SeriesName": "Death Note",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 5,
+                "ProviderIds": {"Tmdb": "13916"},
+                "UserData": {"Rating": 8},
+            },
+        }
+        self.processor.process_payload(payload, self.user)
+
+        self.assertFalse(TV.objects.filter(user=self.user).exists())
+        self.assertFalse(
+            Item.objects.filter(
+                source=Sources.TMDB.value,
+                media_type=MediaTypes.TV.value,
+                media_id="13916",
+            ).exists(),
+        )

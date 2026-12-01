@@ -148,6 +148,14 @@ def song_track_form(context, album, track, music):
     }
 
 
+def _field(obj, key, default=""):
+    """Read an attribute or mapping key from a template object or preview dict."""
+    if obj is None:
+        return default
+    value = obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+    return default if value is None else value
+
+
 @register.simple_tag(takes_context=True)
 def episode_track_form(context, media, episode):
     """Serialize an episode watch/drop form."""
@@ -157,20 +165,27 @@ def episode_track_form(context, media, episode):
     next_path = getattr(request, "path", "") or ""
     next_query = f"?next={quote(next_path)}" if next_path else ""
     track_time = bool(settings.TRACK_TIME)
+    season_number = _field(episode, "season_number", "")
+    if season_number == "":
+        season_number = _field(media, "season_number", "")
+    episode_number = _field(episode, "episode_number", "")
+    source = _field(episode, "source", "") or _field(media, "source", "")
+    media_id = _field(episode, "media_id", "") or _field(media, "media_id", "")
     hidden = {
-        "media_id": getattr(media, "media_id", "") or "",
-        "season_number": str(getattr(media, "season_number", "") or ""),
-        "source": getattr(media, "source", "") or "",
-        "episode_number": str(getattr(episode, "episode_number", "") or ""),
+        "media_id": str(media_id) if media_id != "" else "",
+        "season_number": str(season_number) if season_number != "" else "",
+        "source": str(source) if source != "" else "",
+        "episode_number": str(episode_number) if episode_number != "" else "",
         "watch_operation_id": str(uuid4()),
     }
-    library_media_type = getattr(media, "library_media_type", "") or ""
+    library_media_type = (
+        _field(episode, "library_media_type", "")
+        or _field(media, "library_media_type", "")
+        or ""
+    )
     if library_media_type:
         hidden["library_media_type"] = library_media_type
-    form_id = (
-        f"track-episode-form-{getattr(media, 'season_number', '')}"
-        f"-{getattr(episode, 'episode_number', '')}"
-    )
+    form_id = f"track-episode-form-{season_number}-{episode_number}"
     action = reverse("episode_save") + next_query
     drop_action = reverse("episode_drop") + next_query
     return {

@@ -669,6 +669,20 @@ class BaseWebhookProcessor:
             # some other user on this instance happened to watch it first and
             # seeded the shared provider-link cache, and the shape is sticky.
             mapping_tvdb_id = tvdb_id
+            if (
+                not mapping_tvdb_id
+                and existing_anime_home
+                and existing_anime_home[0] == "flat"
+            ):
+                from integrations import anime_mapping as _anime_mapping
+
+                try:
+                    mapping_tvdb_id = _anime_mapping.resolve_provider_id(
+                        existing_anime_home[1].media_id,
+                        Sources.TVDB.value,
+                    )
+                except Exception:  # pragma: no cover - defensive guard
+                    mapping_tvdb_id = None
             if not mapping_tvdb_id and app.providers.tvdb.enabled():
                 try:
                     mapping_tvdb_id = (
@@ -2112,18 +2126,24 @@ class BaseWebhookProcessor:
         tv_metadata,
         season_metadata,
         season_number,
+        *,
+        library_media_type=None,
     ):
         """Return the identity to track a never-before-seen show under.
 
         Defaults to the resolved TMDB identity. Switches to TVDB when the
         user prefers TVDB for TV (issue #387) and a matching TVDB show/season
         is resolvable; falls back to TMDB on any TVDB lookup failure so
-        genesis never blocks on TVDB availability.
+        genesis never blocks on TVDB availability. Anime entries always stay
+        on TMDB so they never spawn a TVDB TV record.
 
         Returns:
             tuple: (source, media_id, tv_metadata, season_metadata)
         """
         from app.services import metadata_resolution
+
+        if library_media_type == MediaTypes.ANIME.value:
+            return Sources.TMDB.value, media_id, tv_metadata, season_metadata
 
         show_tvdb_id = tv_metadata.get("tvdb_id")
         preferred_source = metadata_resolution.metadata_default_source(
@@ -2425,6 +2445,7 @@ class BaseWebhookProcessor:
                 tv_metadata,
                 season_metadata,
                 season_number,
+                library_media_type=library_media_type,
             )
 
         if season_metadata_authoritative:
@@ -2462,25 +2483,37 @@ class BaseWebhookProcessor:
         if not existing_tv_item:
             from integrations.imports import helpers as import_helpers
 
-            # Item uniqueness includes `library_media_type`, so a plain
-            # get_or_create on (media_id, source, media_type) raises
-            # MultipleObjectsReturned as soon as this show exists in two
-            # buckets. Prefer the requested bucket, else reuse the oldest row.
-            tv_item = import_helpers.find_item_across_buckets(
-                preferred_bucket=library_media_type or None,
-                media_id=item_media_id,
-                source=item_source,
-                media_type=MediaTypes.TV.value,
-            )
-            if tv_item is None:
-                tv_item = app.models.Item.objects.create(
+            if library_media_type == MediaTypes.ANIME.value:
+                tv_item, _ = app.models.Item.objects.get_or_create(
                     media_id=item_media_id,
                     source=item_source,
                     media_type=MediaTypes.TV.value,
-                    title=item_tv_metadata["title"],
-                    image=item_tv_metadata["image"],
-                    library_media_type=library_media_type or "",
+                    library_media_type=MediaTypes.ANIME.value,
+                    defaults={
+                        "title": item_tv_metadata["title"],
+                        "image": item_tv_metadata["image"],
+                    },
                 )
+            else:
+                # Item uniqueness includes `library_media_type`, so a plain
+                # get_or_create on (media_id, source, media_type) raises
+                # MultipleObjectsReturned as soon as this show exists in two
+                # buckets. Prefer the requested bucket, else reuse the oldest row.
+                tv_item = import_helpers.find_item_across_buckets(
+                    preferred_bucket=library_media_type or None,
+                    media_id=item_media_id,
+                    source=item_source,
+                    media_type=MediaTypes.TV.value,
+                )
+                if tv_item is None:
+                    tv_item = app.models.Item.objects.create(
+                        media_id=item_media_id,
+                        source=item_source,
+                        media_type=MediaTypes.TV.value,
+                        title=item_tv_metadata["title"],
+                        image=item_tv_metadata["image"],
+                        library_media_type=library_media_type or "",
+                    )
 
         if (
             library_media_type == MediaTypes.ANIME.value

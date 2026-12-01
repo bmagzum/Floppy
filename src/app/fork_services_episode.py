@@ -10,7 +10,7 @@ from django.db import IntegrityError, transaction
 
 from app import cache_utils
 from app.db_retry import run_retryable_db_operation
-from app.models import Episode, Item, MediaTypes, Season, Status
+from app.models import Episode, Item, MediaTypes, Season, Sources, Status
 from app.providers import services
 from app.services import metadata_resolution
 
@@ -176,6 +176,15 @@ def resolve_or_create_season(
     missing seasons are created In Progress (or ``status``) with
     metadata-derived title/image.
     """
+    if not library_media_type and getattr(user, "anime_enabled", False):
+        anime_home = metadata_resolution.find_existing_anime_home(
+            user,
+            tmdb_id=media_id if source == Sources.TMDB.value else None,
+            tvdb_id=media_id if source == Sources.TVDB.value else None,
+        )
+        if anime_home is not None:
+            library_media_type = MediaTypes.ANIME.value
+
     related_season = metadata_resolution.find_tracked_season(
         user,
         media_id,

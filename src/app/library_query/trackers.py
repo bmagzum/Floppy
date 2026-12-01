@@ -18,6 +18,7 @@ from django.db.models.functions import Cast, Concat
 
 from app.library_query.spec import ROUTING_MODEL
 from app.models.choices import MediaTypes, Sources, Status
+from app.models.tv import MAL_EPISODE_BACKING_ENTRY_SOURCE
 from app.services import metadata_resolution
 
 
@@ -29,6 +30,7 @@ class TrackerSource:
     user_lookup: str
     status_field: str
     item_q: Q
+    row_exclude: Q | None = None
 
     @property
     def is_episode(self) -> bool:
@@ -37,7 +39,10 @@ class TrackerSource:
 
     def rows(self, user):
         """Return every tracker row the user owns in this model."""
-        return self.model.objects.filter(**{self.user_lookup: user})
+        queryset = self.model.objects.filter(**{self.user_lookup: user})
+        if self.row_exclude is not None:
+            queryset = queryset.exclude(self.row_exclude)
+        return queryset
 
     def item_rows(self, user, outer_ref: str = "pk"):
         """Return the user's rows for the outer item (a correlated subquery).
@@ -49,11 +54,14 @@ class TrackerSource:
         through ``item_id`` and touches only the item's own rows.
         """
         user_id = getattr(user, "pk", user)
-        return (
+        queryset = (
             self.model.objects.filter(item_id=OuterRef(outer_ref))
             .alias(_owner=F(self.user_lookup) + 0)
             .filter(_owner=user_id)
         )
+        if self.row_exclude is not None:
+            queryset = queryset.exclude(self.row_exclude)
+        return queryset
 
     def item_ids(self, user, row_q: Q | None = None):
         """Return the ids of items with a user's row matching ``row_q``.
@@ -97,6 +105,11 @@ def _source(media_type: str, item_q: Q | None = None) -> TrackerSource:
         user_lookup="user",
         status_field="status",
         item_q=item_q or Q(),
+        row_exclude=(
+            Q(entry_source=MAL_EPISODE_BACKING_ENTRY_SOURCE)
+            if media_type == MediaTypes.TV.value
+            else None
+        ),
     )
 
 

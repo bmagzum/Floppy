@@ -60,17 +60,17 @@ class AnimeCompletionAutoMigrateTests(TestCase):
             ),
         )
 
-    def test_completing_flat_mal_anime_triggers_migration(self):
+    def test_completing_flat_mal_anime_keeps_single_mal_entry(self):
+        """Completing a MAL anime must never create a duplicate TMDB/TVDB Anime entry."""
         anime = self._make()
         with ExitStack() as stack:
             migrate = self._env(stack)
             anime.status = Status.COMPLETED.value
             anime.save()
-        migrate.assert_called_once()
-        args, _ = migrate.call_args
-        self.assertEqual(args[0], self.user)
-        self.assertEqual(args[1], self.item)
-        self.assertEqual(args[2], Sources.TVDB.value)
+        migrate.assert_not_called()
+        anime.refresh_from_db()
+        self.assertEqual(anime.status, Status.COMPLETED.value)
+        self.assertIsNone(anime.migrated_to_item_id)
 
     def test_no_migration_without_conversion_opt_in(self):
         """Completing a MAL entry must not silently switch its provider."""
@@ -113,80 +113,19 @@ class AnimeCompletionAutoMigrateTests(TestCase):
         anime.refresh_from_db()
         self.assertEqual(anime.status, Status.COMPLETED.value)
 
-    def test_end_to_end_creates_episode_records(self):
-        # Drive the real migration (only the provider/network calls are stubbed)
-        # to prove completion produces actual Episode watch records.
-        from app.models import Episode
+    def test_completing_flat_mal_anime_does_not_spawn_tv_or_episode_duplicates(self):
+        """Marking a MAL entry Completed leaves it strictly on source='mal'."""
+        from app.models import TV
 
         anime = self._make()
-
-        tv_item = Item.objects.create(
-            media_id="275798",
-            source=Sources.TVDB.value,
-            media_type=MediaTypes.TV.value,
-            library_media_type=MediaTypes.ANIME.value,
-            title="Fate/Zero",
-        )
-        season_meta = {
-            "title": "Fate/Zero Season 1",
-            "image": "s.jpg",
-            "episodes": [{"episode_number": n} for n in range(1, 14)],
-        }
-
-        def meta_side_effect(media_type, *args, **kwargs):
-            # anime_migration and process_status share one get_media_metadata.
-            if media_type == "tv_with_seasons":
-                return {"season/1": season_meta}
-            return META  # flat anime max_progress lookup
-
-        with ExitStack() as stack:
-            stack.enter_context(
-                patch(
-                    "app.providers.services.get_media_metadata",
-                    side_effect=meta_side_effect,
-                ),
-            )
-            stack.enter_context(
-                patch(
-                    "app.services.metadata_resolution.provider_is_enabled",
-                    return_value=True,
-                ),
-            )
-            stack.enter_context(
-                patch(
-                    "app.services.metadata_resolution.metadata_default_source",
-                    return_value=Sources.TVDB.value,
-                ),
-            )
-            stack.enter_context(
-                patch(
-                    "integrations.anime_mapping.resolve_provider_series_id",
-                    return_value="275798",
-                ),
-            )
-            stack.enter_context(
-                patch(
-                    "integrations.anime_mapping.find_entries_for_mal_id",
-                    return_value=[
-                        {"tvdb_id": "275798", "tvdb_season": 1, "tvdb_epoffset": 0}
-                    ],
-                ),
-            )
+        with patch("app.providers.services.get_media_metadata", return_value=META):
             anime.status = Status.COMPLETED.value
             anime.save()
 
-        # 13 watched episodes created under the TVDB series...
-        self.assertEqual(
-            Episode.objects.filter(
-                related_season__related_tv__user=self.user,
-                item__media_id="275798",
-                item__source=Sources.TVDB.value,
-            ).count(),
-            13,
-        )
-        # ...and the flat MAL entry is now marked migrated.
         anime.refresh_from_db()
-        self.assertEqual(anime.migrated_to_item_id, tv_item.id)
+        self.assertEqual(anime.status, Status.COMPLETED.value)
+        self.assertIsNone(anime.migrated_to_item_id)
+        self.assertFalse(TV.objects.filter(user=self.user).exists())
 
     def test_already_migrated_not_remigrated(self):
         other = Item.objects.create(
@@ -205,3 +144,20 @@ class AnimeCompletionAutoMigrateTests(TestCase):
             anime.status = Status.COMPLETED.value
             anime.save()
         migrate.assert_not_called()
+
+    def test_explicit_migrate_completed_flat_anime_prefers_tmdb_over_tvdb(self):
+        anime = self._make()
+        with ExitStack() as stack:
+            migrate = self._env(stack)
+            stack.enter_context(
+                patch(
+                    "app.services.metadata_resolution.metadata_default_source",
+                    return_value=Sources.MAL.value,
+                ),
+            )
+            anime._migrate_completed_flat_anime()
+        migrate.assert_called_once()
+        args, _ = migrate.call_args
+        self.assertEqual(args[0], self.user)
+        self.assertEqual(args[1], self.item)
+        self.assertEqual(args[2], Sources.TMDB.value)

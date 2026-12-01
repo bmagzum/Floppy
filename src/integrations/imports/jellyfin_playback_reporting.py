@@ -13,8 +13,10 @@ from django.utils import timezone
 
 from app import fork_services_episode, fork_services_movie
 from app import fork_services_play_dedupe as play_dedupe
-from app.models import Episode, MediaTypes, MoviePlay
-from integrations import import_progress
+from app.models import Anime, Episode, Item, MediaTypes, MoviePlay, Sources, Status
+from app.providers import mal
+from app.services import metadata_resolution
+from integrations import anime_mapping, import_progress
 from integrations.imports.helpers import MediaImportError, decrypt_or_raise
 from integrations.jellyfin_client import (
     JellyfinAuthError,
@@ -26,6 +28,7 @@ from integrations.jellyfin_sync import (
     _SOURCE_TO_JELLYFIN_PROVIDER,
 )
 from integrations.models import ImportRun
+from integrations.webhooks import anime_mappings
 
 logger = logging.getLogger(__name__)
 
@@ -555,6 +558,7 @@ class JellyfinPlaybackReportingImporter:
                     source_id,
                     episode_numbers,
                     window,
+                    provider_candidates=candidates,
                 )
         except Exception as error:  # provider metadata failures are row-level skips
             logger.warning(
@@ -613,11 +617,40 @@ class JellyfinPlaybackReportingImporter:
         source_id: str,
         episode_numbers: tuple[int, int] | None,
         window: tuple[datetime, datetime],
+        *,
+        provider_candidates: list[tuple[str, str]] | None = None,
     ) -> None:
         if episode_numbers is None:
             self._skip(f"Line {row.line_number}: season/episode numbers were invalid.")
             return
         season_number, episode_number = episode_numbers
+        library_media_type = ""
+
+        if getattr(self.user, "anime_enabled", False):
+            candidate_map = dict(provider_candidates or [(source, media_id)])
+            tmdb_id = candidate_map.get(Sources.TMDB.value)
+            tvdb_id = candidate_map.get(Sources.TVDB.value)
+            existing_home = metadata_resolution.find_existing_anime_home(
+                self.user,
+                tmdb_id=tmdb_id,
+                tvdb_id=tvdb_id,
+            )
+            if existing_home is not None:
+                home_kind, home_item = existing_home
+                if home_kind == "flat":
+                    self._import_flat_anime_episode(
+                        row,
+                        home_item,
+                        tmdb_id=tmdb_id,
+                        tvdb_id=tvdb_id,
+                        season_number=season_number,
+                        episode_number=episode_number,
+                    )
+                    return
+                library_media_type = MediaTypes.ANIME.value
+                source = home_item.source
+                media_id = home_item.media_id
+
         operation_id = uuid5(NAMESPACE_URL, source_id)
         if Episode.objects.filter(watch_operation_id=operation_id).exists():
             self._skip(f"Line {row.line_number}: already imported.")
@@ -637,11 +670,15 @@ class JellyfinPlaybackReportingImporter:
             self._skip(f"Line {row.line_number}: duplicate of an existing play.")
             return
 
+        season_kwargs = (
+            {"library_media_type": library_media_type} if library_media_type else {}
+        )
         season = fork_services_episode.resolve_or_create_season(
             self.user,
             media_id,
             source,
             season_number,
+            **season_kwargs,
         )
         result = season.watch(
             episode_number,
@@ -653,6 +690,122 @@ class JellyfinPlaybackReportingImporter:
             self.counts[MediaTypes.EPISODE.value] += 1
         else:
             self._skip(f"Line {row.line_number}: already imported.")
+
+    def _import_flat_anime_episode(
+        self,
+        row: PlaybackReportingRow,
+        home_item: Item,
+        *,
+        tmdb_id: str | None,
+        tvdb_id: str | None,
+        season_number: int,
+        episode_number: int,
+    ) -> None:
+        """Resolve an imported episode onto a tracked flat MAL Anime entry."""
+        mapping_data = anime_mappings.fetch_mapping_data()
+        mal_id, mal_episode = (None, None)
+        if tmdb_id:
+            mal_id, mal_episode = anime_mappings.get_mal_id_from_series(
+                mapping_data,
+                "tmdb",
+                tmdb_id,
+                season_number,
+                episode_number,
+            )
+        if not mal_id and tvdb_id:
+            mal_id, mal_episode = anime_mappings.get_mal_id_from_tvdb(
+                mapping_data,
+                tvdb_id,
+                season_number,
+                episode_number,
+            )
+        if not mal_id and not tvdb_id:
+            mapped_tvdb_id = anime_mapping.resolve_provider_id(
+                home_item.media_id,
+                Sources.TVDB.value,
+            )
+            if mapped_tvdb_id:
+                mal_id, mal_episode = anime_mappings.get_mal_id_from_tvdb(
+                    mapping_data,
+                    mapped_tvdb_id,
+                    season_number,
+                    episode_number,
+                )
+
+        if not mal_id or mal_episode is None:
+            self._skip(
+                f"Line {row.line_number}: no MAL anime mapping covered "
+                f"S{season_number}E{episode_number}.",
+            )
+            return
+
+        mal_id_str = str(mal_id)
+        anime_metadata = None
+        if mal_id_str == str(home_item.media_id):
+            anime_item = home_item
+        else:
+            anime_item = (
+                Item.objects.filter(
+                    media_id=mal_id_str,
+                    source=Sources.MAL.value,
+                    media_type=MediaTypes.ANIME.value,
+                )
+                .order_by("id")
+                .first()
+            )
+            if anime_item is None:
+                anime_metadata = mal.anime(mal_id_str)
+                anime_item, _ = Item.objects.get_or_create(
+                    media_id=mal_id_str,
+                    source=Sources.MAL.value,
+                    media_type=MediaTypes.ANIME.value,
+                    library_media_type=MediaTypes.ANIME.value,
+                    defaults={
+                        **Item.title_fields_from_metadata(anime_metadata),
+                        "image": anime_metadata.get("image") or "",
+                    },
+                )
+
+        anime = (
+            Anime.objects.filter(user=self.user, item=anime_item)
+            .order_by("id")
+            .first()
+        )
+        created_anime = anime is None
+        if anime is None:
+            anime = Anime(
+                user=self.user,
+                item=anime_item,
+                status=Status.IN_PROGRESS.value,
+                progress=0,
+                entry_source="jellyfin",
+            )
+
+        current_progress = anime.progress or 0
+        if not created_anime and current_progress >= mal_episode:
+            self._skip(f"Line {row.line_number}: already imported.")
+            return
+
+        anime.progress = mal_episode
+        max_progress = (
+            anime_metadata.get("max_progress")
+            if isinstance(anime_metadata, dict)
+            else None
+        )
+        if max_progress and mal_episode >= max_progress:
+            anime.status = Status.COMPLETED.value
+            if anime.end_date is None or row.date_created > anime.end_date:
+                anime.end_date = row.date_created
+        elif anime.status in (None, "", Status.PLANNING.value):
+            anime.status = Status.IN_PROGRESS.value
+        if anime.start_date is None or row.date_created < anime.start_date:
+            anime.start_date = row.date_created
+        if not anime.entry_source:
+            anime.entry_source = "jellyfin"
+        anime.save()
+        self.counts[MediaTypes.ANIME.value] = (
+            self.counts.get(MediaTypes.ANIME.value, 0) + 1
+        )
 
     def _skip(self, message: str) -> None:
         self.skipped_count += 1

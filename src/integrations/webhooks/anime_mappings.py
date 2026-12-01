@@ -335,6 +335,62 @@ def _one_to_one_source(ranges, target_episode):
     return candidates.pop() if len(candidates) == 1 else None
 
 
+def get_tmdb_episode_ranges_for_mal(mapping_data, mal_id, tmdb_id=None):
+    """Return ordered TMDB episode slices mapped to ``mal:<mal_id>`` in AniBridge.
+
+    Each tuple is ``(tmdb_id, season_number, source_start, source_end, target_start)``.
+    When ``tmdb_id`` is omitted, returns slices only if all matching AniBridge
+    entries agree on one TMDB series ID.
+    """
+    if not isinstance(mapping_data, dict):
+        return []
+    mal_str = str(mal_id)
+    tmdb_str = str(tmdb_id) if tmdb_id not in (None, "") else None
+    prefix = f"tmdb_show:{tmdb_str}:s" if tmdb_str else "tmdb_show:"
+
+    slices = []
+    matched_series_ids = set()
+    for source_descriptor, targets in mapping_data.items():
+        if not source_descriptor.startswith(prefix) or not isinstance(targets, dict):
+            continue
+        parts = source_descriptor.split(":")
+        if len(parts) < DESCRIPTOR_SEASON_PART_INDEX or not parts[2].startswith("s"):
+            continue
+        series_id = parts[1]
+        try:
+            season_number = int(parts[2][1:])
+        except ValueError:
+            continue
+        if season_number < 0:
+            continue
+
+        for target_descriptor, ranges in targets.items():
+            if "," in target_descriptor:
+                continue
+            parsed_mal = _parse_mal_descriptor(target_descriptor)
+            if parsed_mal is None or str(parsed_mal) != mal_str:
+                continue
+            matched_series_ids.add(series_id)
+            if not ranges:
+                slices.append((series_id, season_number, 1, None, 1))
+                continue
+            for source_range, target_range in ranges.items():
+                try:
+                    source_start, source_end = _parse_episode_range(source_range)
+                    clean_target = target_range.split("|")[0].split(",")[0]
+                    target_start, _ = _parse_episode_range(clean_target)
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                slices.append(
+                    (series_id, season_number, source_start, source_end, target_start),
+                )
+
+    if not slices or (tmdb_str is None and len(matched_series_ids) != 1):
+        return []
+    slices.sort(key=lambda item: (item[4], item[1], item[2]))
+    return slices
+
+
 def find_entries_for_mal_id(mapping_data, mal_id):
     """Find TVDB/TMDB provider link dicts for a given MAL ID (reverse lookup)."""
     results = []

@@ -2053,13 +2053,20 @@ def media_list(request, media_type):
         if media_type == MediaTypes.ANIME.value and include_grouped_anime_in_anime:
             model_names.add(MediaTypes.TV.value)
 
+        from app.models.tv import MAL_EPISODE_BACKING_ENTRY_SOURCE
+
         statusless = {}
         for model_name in model_names:
             model = django_apps.get_model(app_label="app", model_name=model_name)
-            for media in model.objects.filter(
+            queryset = model.objects.filter(
                 user=request.user,
                 status__isnull=True,
-            ).select_related("item"):
+            ).select_related("item")
+            if model_name == MediaTypes.TV.value:
+                queryset = queryset.exclude(
+                    entry_source=MAL_EPISODE_BACKING_ENTRY_SOURCE,
+                )
+            for media in queryset:
                 statusless[media.item_id] = media
         return statusless
 

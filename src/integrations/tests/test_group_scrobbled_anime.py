@@ -198,3 +198,74 @@ class GroupScrobbledAnimeToggleTests(TestCase):
         self.client.post(url, {})
         user.refresh_from_db()
         self.assertFalse(user.group_scrobbled_anime)
+
+
+class GroupScrobbledAnimeGenesisTests(TestCase):
+    """Per-episode anime scrobble stays on TMDB in library_media_type='anime'."""
+
+    def test_anime_episode_genesis_uses_tmdb_and_never_tvdb_or_tv_bucket(self):
+        from app.models import TV, Episode
+
+        user = get_user_model().objects.create_user(
+            username="tvdb-tv-user",
+            anime_enabled=True,
+            tv_metadata_source_default=Sources.TVDB.value,
+            group_scrobbled_anime=True,
+        )
+        # Pre-existing TV-bucket row (e.g., from another user) must not be reused.
+        Item.objects.create(
+            media_id="13916",
+            source=Sources.TMDB.value,
+            media_type=MediaTypes.TV.value,
+            library_media_type=MediaTypes.TV.value,
+            title="Death Note",
+            image="/dn.jpg",
+        )
+        tmdb_meta = {
+            "media_id": "13916",
+            "title": "Death Note",
+            "image": "/dn.jpg",
+            "tvdb_id": "79481",
+            "season/1": {
+                "title": "Season 1",
+                "image": "/dn-s1.jpg",
+                "episodes": [
+                    {
+                        "episode_number": 5,
+                        "name": "Tactics",
+                        "air_date": "2006-11-01",
+                        "runtime": 23,
+                    },
+                ],
+            },
+        }
+        processor = GenericScrobbleProcessor()
+        with (
+            patch("app.providers.tvdb.enabled", return_value=True),
+            patch("app.providers.tvdb.tv_with_seasons") as mock_tvdb,
+            patch("app.providers.tmdb.tv_with_seasons", return_value=tmdb_meta),
+            patch("app.providers.tmdb.get_tvdb_episode_image_map", return_value={}),
+        ):
+            processor._handle_tv_episode(
+                "13916",
+                1,
+                5,
+                PAYLOAD,
+                user,
+                library_media_type=MediaTypes.ANIME.value,
+            )
+
+        mock_tvdb.assert_not_called()
+        tv_rows = list(TV.objects.filter(user=user).select_related("item"))
+        self.assertEqual(len(tv_rows), 1)
+        self.assertEqual(tv_rows[0].item.source, Sources.TMDB.value)
+        self.assertEqual(tv_rows[0].item.library_media_type, MediaTypes.ANIME.value)
+        self.assertFalse(Item.objects.filter(source=Sources.TVDB.value).exists())
+        ep = Episode.objects.get(
+            related_season__user=user,
+            item__media_id="13916",
+            item__season_number=1,
+            item__episode_number=5,
+        )
+        self.assertEqual(ep.item.source, Sources.TMDB.value)
+        self.assertEqual(ep.item.library_media_type, MediaTypes.ANIME.value)

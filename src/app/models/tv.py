@@ -28,6 +28,10 @@ from app.services.sync_lock import serialized_state_write
 from integrations.import_scope import ImportScopedManager
 
 logger = logging.getLogger(__name__)
+# Marks an internal TV row created solely to satisfy Season.related_tv when
+# storing TMDB episodes/ratings under a user's active MAL Anime entry. Excluded
+# from all user library/Anime/TV list queries so only the MAL entry is shown.
+MAL_EPISODE_BACKING_ENTRY_SOURCE = "mal_episode_backing"
 
 
 def _announce_status_write(user_id, media_type, reason):
@@ -2110,6 +2114,27 @@ class Season(Media):
             else:
                 status = self.status
 
+            entry_source = ""
+            if is_anime_bucket and getattr(self.user, "anime_enabled", False):
+                from app.services import metadata_resolution
+
+                anime_home = metadata_resolution.find_existing_anime_home(
+                    self.user,
+                    tmdb_id=(
+                        self.item.media_id
+                        if self.item.source == Sources.TMDB.value
+                        else None
+                    ),
+                    tvdb_id=(
+                        self.item.media_id
+                        if self.item.source == Sources.TVDB.value
+                        else None
+                    ),
+                )
+                if anime_home is not None and anime_home[0] == "flat":
+                    entry_source = MAL_EPISODE_BACKING_ENTRY_SOURCE
+                    status = None
+
             item, _ = Item.objects.get_or_create(
                 media_id=self.item.media_id,
                 source=self.item.source,
@@ -2130,6 +2155,7 @@ class Season(Media):
                 status=status,
                 notes="",
                 user=self.user,
+                entry_source=entry_source,
             )
 
             # save_base to avoid custom save method

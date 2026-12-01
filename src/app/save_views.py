@@ -1145,13 +1145,18 @@ def episode_save(request):
     library_media_type = (request.POST.get("library_media_type") or "").strip()
 
     next_path = request.GET.get("next") or ""
-    if source == Sources.TMDB.value and next_path:
+    if next_path:
         parsed_next_path = urlparse(next_path).path
         path_parts = [segment for segment in parsed_next_path.split("/") if segment]
         if len(path_parts) >= DETAILS_ROUTE_MIN_SEGMENTS and path_parts[0] == "details":
             route_source = path_parts[1]
-            if route_source in {choice[0] for choice in Sources.choices}:
+            if source == Sources.TMDB.value and route_source in {
+                Sources.TMDB.value,
+                Sources.TVDB.value,
+            }:
                 source = route_source
+            if not library_media_type and path_parts[2] == MediaTypes.ANIME.value:
+                library_media_type = MediaTypes.ANIME.value
 
     discover_tab_cache.mark_active_from_request(
         request,
@@ -1303,13 +1308,18 @@ def episode_drop(request):
     library_media_type = (request.POST.get("library_media_type") or "").strip()
 
     next_path = request.GET.get("next") or ""
-    if source == Sources.TMDB.value and next_path:
+    if next_path:
         parsed_next_path = urlparse(next_path).path
         path_parts = [segment for segment in parsed_next_path.split("/") if segment]
         if len(path_parts) >= DETAILS_ROUTE_MIN_SEGMENTS and path_parts[0] == "details":
             route_source = path_parts[1]
-            if route_source in {choice[0] for choice in Sources.choices}:
+            if source == Sources.TMDB.value and route_source in {
+                Sources.TMDB.value,
+                Sources.TVDB.value,
+            }:
                 source = route_source
+            if not library_media_type and path_parts[2] == MediaTypes.ANIME.value:
+                library_media_type = MediaTypes.ANIME.value
 
     discover_tab_cache.mark_active_from_request(
         request,

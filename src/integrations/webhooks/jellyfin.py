@@ -9,7 +9,7 @@ from django.utils.dateparse import parse_datetime
 
 from app import live_playback
 from app.log_safety import mapping_keys, presence_map
-from app.models import TV, Item, ItemProviderLink, MediaTypes, Movie, Sources
+from app.models import TV, Anime, Item, ItemProviderLink, MediaTypes, Movie, Sources
 from app.providers import services
 from app.services import metadata_resolution
 from app.services.completion import select_preferred_activity_entry
@@ -34,6 +34,7 @@ JELLYFIN_EVENT_MAP = {
     "Play": "media.play",
     "Pause": "media.pause",
     "Stop": "media.stop",
+    "PlaybackStop": "media.stop",
 }
 # ItemRemoved is the unofficial Webhooks plugin's name for ItemDeleted.
 JELLYFIN_COLLECTION_EVENTS = {"ItemAdded", "ItemDeleted", "ItemRemoved"}
@@ -263,7 +264,7 @@ class JellyfinWebhookProcessor(BaseWebhookProcessor):
             return
 
         processed_item = self._process_media(payload, user, ids)
-        if event_type == "Stop" and processed_item and playback_context:
+        if event_type in ("Stop", "PlaybackStop") and processed_item and playback_context:
             live_playback.store_playback_progress(
                 user.id,
                 item=processed_item,
@@ -275,6 +276,7 @@ class JellyfinWebhookProcessor(BaseWebhookProcessor):
             "Play",
             "Pause",
             "Stop",
+            "PlaybackStop",
             *JELLYFIN_COLLECTION_EVENTS,
             JELLYFIN_RATING_EVENT,
         ):
@@ -299,7 +301,7 @@ class JellyfinWebhookProcessor(BaseWebhookProcessor):
         if event_type in ("MarkUnplayed", "Play", "Pause"):
             return False
 
-        if event_type == "Stop":
+        if event_type in ("Stop", "PlaybackStop"):
             position_seconds, duration_seconds = self._get_playback_progress(payload)
             if position_seconds is not None and duration_seconds is not None:
                 return position_seconds * 5 >= duration_seconds * 4
@@ -355,7 +357,7 @@ class JellyfinWebhookProcessor(BaseWebhookProcessor):
             user_data = {}
         position_seconds, duration_seconds = self._get_playback_progress(payload)
         if (
-            payload.get("Event") == "Stop"
+            payload.get("Event") in ("Stop", "PlaybackStop")
             and position_seconds is not None
             and duration_seconds is not None
             and user_data.get("Played") is not True
@@ -901,8 +903,12 @@ class JellyfinWebhookProcessor(BaseWebhookProcessor):
             )
             model = Movie
         elif media_type == MediaTypes.TV.value:
-            item = self._resolve_rating_tv_item(payload, ids)
-            model = TV
+            item = self._resolve_rating_tv_item(payload, ids, user=user)
+            model = (
+                Anime
+                if item is not None and item.media_type == MediaTypes.ANIME.value
+                else TV
+            )
         else:
             logger.debug(
                 "Ignoring Jellyfin rating for unsupported media type: %s",
@@ -915,6 +921,13 @@ class JellyfinWebhookProcessor(BaseWebhookProcessor):
             return None
 
         if (payload.get("Item") or {}).get("Type") == "Episode":
+            if item.media_type == MediaTypes.ANIME.value:
+                logger.info(
+                    "Ignoring Jellyfin episode rating for flat anime %s without "
+                    "tracked episode plays",
+                    item.title,
+                )
+                return None
             return self._apply_episode_rating(payload, user, item, rating)
 
         instances = model.objects.filter(item=item, user=user)
@@ -981,13 +994,22 @@ class JellyfinWebhookProcessor(BaseWebhookProcessor):
             return None
         return rating
 
-    def _resolve_rating_tv_item(self, payload, ids):
+    def _resolve_rating_tv_item(self, payload, ids, user=None):
         """Resolve a TV item for a Jellyfin rating without creating watch rows."""
+        is_episode = (payload.get("Item") or {}).get("Type") == "Episode"
+        if user is not None and getattr(user, "anime_enabled", False):
+            anime_home = metadata_resolution.find_existing_anime_home(
+                user,
+                tmdb_id=ids.get("tmdb_id"),
+                tvdb_id=None if is_episode else ids.get("tvdb_id"),
+            )
+            if anime_home is not None:
+                return anime_home[1]
+
         local_item = self._find_local_collection_item(ids, MediaTypes.TV.value)
         if local_item:
             return local_item
 
-        is_episode = (payload.get("Item") or {}).get("Type") == "Episode"
         media_id, _, _ = self._find_tv_media_id(
             # An episode's TMDB id is not a show id (#2168).
             {**ids, "tmdb_id": None} if is_episode else ids,
@@ -1000,6 +1022,15 @@ class JellyfinWebhookProcessor(BaseWebhookProcessor):
             return None
 
         media_id = str(media_id)
+        if user is not None and getattr(user, "anime_enabled", False):
+            anime_home = metadata_resolution.find_existing_anime_home(
+                user,
+                tmdb_id=media_id,
+                tvdb_id=None if is_episode else ids.get("tvdb_id"),
+            )
+            if anime_home is not None:
+                return anime_home[1]
+
         local_item = self._find_local_collection_item(
             {"tmdb_id": media_id},
             MediaTypes.TV.value,

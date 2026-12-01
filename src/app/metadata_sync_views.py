@@ -1253,8 +1253,8 @@ def _flat_anime_episode_preview_candidates(user, metadata_resolution_result=None
             ),
         )
 
-    add_candidate(Sources.TVDB.value)
     add_candidate(Sources.TMDB.value)
+    add_candidate(Sources.TVDB.value)
     return candidates
 
 
@@ -1265,6 +1265,15 @@ def _flat_anime_preview_season_numbers(
     """Return grouped season numbers needed for a flat anime episode slice."""
     if not isinstance(grouped_preview_target, dict):
         return []
+
+    anibridge_ranges = grouped_preview_target.get("anibridge_ranges") or []
+    if anibridge_ranges:
+        seen_seasons = []
+        for season_num, _src_start, _src_end, _tgt_start in anibridge_ranges:
+            if season_num not in seen_seasons:
+                seen_seasons.append(season_num)
+        if seen_seasons:
+            return seen_seasons
 
     season_number = grouped_preview_target.get("season_number")
     try:
@@ -1383,6 +1392,24 @@ def _flat_anime_preview_episode_rows(grouped_preview, grouped_preview_target):
             )
         return rows
 
+    anibridge_ranges = grouped_preview_target.get("anibridge_ranges") or []
+    if anibridge_ranges:
+        mapped_rows = []
+        for season_num, src_start, src_end, tgt_start in anibridge_ranges:
+            for row in season_rows(season_num):
+                ep_num = row["provider_episode_number"]
+                if ep_num < src_start:
+                    continue
+                if src_end is not None and ep_num > src_end:
+                    continue
+                mapped_rows.append(
+                    {
+                        **row,
+                        "mapped_episode_number": tgt_start + (ep_num - src_start),
+                    },
+                )
+        return mapped_rows
+
     ordered_rows = []
     if target_season is not None and target_season >= 0:
         ordered_rows.extend(season_rows(target_season))
@@ -1487,6 +1514,18 @@ def _build_flat_anime_episode_preview(
                 if detail_item is not None
                 else anime_mapping.resolve_provider_series_id(media_id, candidate)
             )
+            if not candidate_media_id and candidate == Sources.TMDB.value:
+                from integrations.webhooks import anime_mappings
+
+                try:
+                    anibridge_slices = anime_mappings.get_tmdb_episode_ranges_for_mal(
+                        anime_mappings.fetch_mapping_data(),
+                        media_id,
+                    )
+                except Exception:
+                    anibridge_slices = []
+                if anibridge_slices:
+                    candidate_media_id = anibridge_slices[0][0]
             if not candidate_media_id:
                 continue
 
@@ -1576,6 +1615,7 @@ def _build_flat_anime_episode_preview(
     item_by_episode_key = {}
     collection_entry_by_episode_key = {}
     rating_season_id_by_episode_key = {}
+    unwatched_score_by_episode_key = {}
     preview_episode_keys = {
         (row["season_number"], row["provider_episode_number"]) for row in preview_rows
     }
@@ -1585,6 +1625,8 @@ def _build_flat_anime_episode_preview(
     flat_progress = 0
 
     if request.user.is_authenticated:
+        from app.models import Season
+
         if detail_item is not None:
             flat_progress = (
                 Anime.objects.filter(user=request.user, item=detail_item).aggregate(
@@ -1592,6 +1634,39 @@ def _build_flat_anime_episode_preview(
                 )["progress"]
                 or 0
             )
+
+        anime_seasons_by_number = {
+            season.item.season_number: season.id
+            for season in Season.objects.filter(
+                user=request.user,
+                item__media_id=provider_media_id,
+                item__source=provider,
+                item__media_type=MediaTypes.SEASON.value,
+                item__season_number__in=preview_season_numbers,
+                item__library_media_type=MediaTypes.ANIME.value,
+            ).select_related("item")
+        }
+        for season_number, episode_num in preview_episode_keys:
+            if season_number in anime_seasons_by_number:
+                rating_season_id_by_episode_key[(season_number, episode_num)] = (
+                    anime_seasons_by_number[season_number]
+                )
+
+        if anime_seasons_by_number:
+            for rating_row in (
+                Episode.ratings.filter(
+                    related_season_id__in=anime_seasons_by_number.values(),
+                    rating_only=True,
+                )
+                .select_related("item")
+                .order_by("-id")
+            ):
+                r_key = (
+                    getattr(rating_row.item, "season_number", None),
+                    getattr(rating_row.item, "episode_number", None),
+                )
+                if r_key in preview_episode_keys and r_key not in unwatched_score_by_episode_key:
+                    unwatched_score_by_episode_key[r_key] = rating_row.score
 
         tracked_episodes = list(
             Episode.objects.filter(
@@ -1721,6 +1796,9 @@ def _build_flat_anime_episode_preview(
                     episode_key,
                 ),
                 "rating_season_id": rating_season_id_by_episode_key.get(
+                    episode_key,
+                ),
+                "unwatched_score": unwatched_score_by_episode_key.get(
                     episode_key,
                 ),
                 "library_media_type": MediaTypes.ANIME.value,

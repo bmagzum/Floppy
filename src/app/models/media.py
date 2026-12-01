@@ -960,26 +960,12 @@ class Anime(Media):
         (``group_scrobbled_anime``). Without it, completing a MAL entry keeps
         its MAL identity and detail URL.
         """
-        is_create = self._state.adding
-        status_changed = self.tracker.has_changed("status")
         should_sync = self._sync_relevant_fields_changed()
         clear_score = self._score_cleared()
         super().save(*args, **kwargs)
 
         if should_sync:
             self._queue_mal_sync(MediaTypes.ANIME.value, clear_score=clear_score)
-
-        became_completed = self.status == Status.COMPLETED.value and (
-            status_changed or is_create
-        )
-        if (
-            became_completed
-            and self.migrated_to_item_id is None
-            and self.item.source == Sources.MAL.value
-            and self.item.media_type == MediaTypes.ANIME.value
-            and getattr(self.user, "group_scrobbled_anime", False)
-        ):
-            self._auto_migrate_completed_flat_anime()
 
     def _auto_migrate_completed_flat_anime(self):
         """Best-effort migration of a completed flat MAL anime; never fatal."""
@@ -1005,7 +991,7 @@ class Anime(Media):
             if self.user_id
             else None
         )
-        for provider in (default_source, Sources.TVDB.value, Sources.TMDB.value):
+        for provider in (default_source, Sources.TMDB.value, Sources.TVDB.value):
             if (
                 provider in metadata_resolution.GROUPED_ANIME_PROVIDERS
                 and metadata_resolution.provider_is_enabled(provider)
@@ -1014,10 +1000,22 @@ class Anime(Media):
                 providers_to_try.append(provider)
 
         for provider in providers_to_try:
-            if not anime_mapping.resolve_provider_series_id(
-                self.item.media_id,
-                provider,
-            ):
+            has_series_id = bool(
+                anime_mapping.resolve_provider_series_id(
+                    self.item.media_id,
+                    provider,
+                ),
+            )
+            if not has_series_id and provider == Sources.TMDB.value:
+                has_series_id = bool(
+                    metadata_resolution.resolve_provider_media_id(
+                        self.item,
+                        provider,
+                        route_media_type=MediaTypes.ANIME.value,
+                        persist_links=False,
+                    ),
+                )
+            if not has_series_id:
                 continue
             try:
                 anime_migration.migrate_flat_anime_to_grouped(

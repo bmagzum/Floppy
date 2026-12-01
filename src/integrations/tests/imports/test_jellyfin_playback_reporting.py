@@ -702,3 +702,152 @@ class StartStampedDuplicateTests(TestCase):
         )
         self.assertEqual(counts[MediaTypes.EPISODE.value], 1)
         mock_season.assert_called_once()
+
+
+class PlaybackReportingAnimeResolutionTests(TestCase):
+    """Jellyfin history import resolves TMDB anime episodes onto tracked Anime entries."""
+
+    ANIBRIDGE = {
+        "tmdb_show:13916:s1": {"mal:1535": {"1-37": "1-37"}},
+    }
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            username="jf-import-anime",
+            anime_enabled=True,
+        )
+        self.account = JellyfinAccount.objects.create(
+            user=self.user,
+            base_url="https://jellyfin.example",
+            api_key="encrypted",
+            jellyfin_user_id="jf-user",
+        )
+        self.library = [
+            {
+                "Id": "jf-series-dn",
+                "Type": "Series",
+                "Name": "Death Note",
+                "ProviderIds": {"Tmdb": "13916"},
+            },
+            {
+                "Id": "jf-ep-5",
+                "Type": "Episode",
+                "Name": "Tactics",
+                "SeriesId": "jf-series-dn",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 5,
+                "RunTimeTicks": 13_800_000_000,
+                "UserData": {
+                    "Played": True,
+                    "LastPlayedDate": "2026-09-17T19:00:00Z",
+                },
+            },
+        ]
+
+    @patch(
+        "integrations.imports.jellyfin_playback_reporting.decrypt_or_raise",
+        return_value="api-key",
+    )
+    @patch(
+        "integrations.webhooks.anime_mappings.fetch_mapping_data",
+        return_value=ANIBRIDGE,
+    )
+    @patch("integrations.jellyfin_client.JellyfinClient.iter_library_items")
+    def test_episode_import_resolves_tmdb_series_onto_existing_mal_anime(
+        self,
+        mock_library,
+        _mock_mappings,
+        _decrypt,
+    ):
+        from app.models import Anime
+
+        mal_item = Item.objects.create(
+            media_id="1535",
+            source=Sources.MAL.value,
+            media_type=MediaTypes.ANIME.value,
+            library_media_type=MediaTypes.ANIME.value,
+            title="Death Note",
+        )
+        anime = Anime.objects.create(
+            user=self.user,
+            item=mal_item,
+            status=Status.IN_PROGRESS.value,
+            progress=4,
+        )
+        mock_library.return_value = self.library
+
+        counts, _warnings = JellyfinPlaybackReportingImporter(
+            self.user, self.account,
+        ).import_data(
+            playback_row(
+                timestamp="2026-09-17 19:00:00.0000000",
+                item_id="jf-ep-5",
+                item_type="Episode",
+                duration="1300",
+            ),
+        )
+
+        anime.refresh_from_db()
+        self.assertEqual(anime.progress, 5)
+        self.assertEqual(counts[MediaTypes.ANIME.value], 1)
+        self.assertEqual(counts[MediaTypes.EPISODE.value], 0)
+        self.assertFalse(TV.objects.filter(user=self.user).exists())
+        self.assertFalse(Season.objects.filter(user=self.user).exists())
+        self.assertFalse(
+            Item.objects.filter(
+                source=Sources.TMDB.value,
+                media_type=MediaTypes.TV.value,
+                media_id="13916",
+            ).exists(),
+        )
+
+    @patch(
+        "integrations.imports.jellyfin_playback_reporting.decrypt_or_raise",
+        return_value="api-key",
+    )
+    @patch(
+        "integrations.imports.jellyfin_playback_reporting.fork_services_episode.resolve_or_create_season",
+        return_value=SimpleNamespace(
+            watch=lambda *args, **kwargs: SimpleNamespace(created=True),
+        ),
+    )
+    @patch("integrations.jellyfin_client.JellyfinClient.iter_library_items")
+    def test_episode_import_routes_onto_existing_grouped_anime_bucket(
+        self,
+        mock_library,
+        mock_season,
+        _decrypt,
+    ):
+        grouped_item = Item.objects.create(
+            media_id="13916",
+            source=Sources.TMDB.value,
+            media_type=MediaTypes.TV.value,
+            library_media_type=MediaTypes.ANIME.value,
+            title="Death Note",
+        )
+        TV.objects.create(
+            user=self.user,
+            item=grouped_item,
+            status=Status.IN_PROGRESS.value,
+        )
+        mock_library.return_value = self.library
+
+        counts, _warnings = JellyfinPlaybackReportingImporter(
+            self.user, self.account,
+        ).import_data(
+            playback_row(
+                timestamp="2026-09-17 19:00:00.0000000",
+                item_id="jf-ep-5",
+                item_type="Episode",
+                duration="1300",
+            ),
+        )
+
+        self.assertEqual(counts[MediaTypes.EPISODE.value], 1)
+        mock_season.assert_called_once_with(
+            self.user,
+            "13916",
+            Sources.TMDB.value,
+            1,
+            library_media_type=MediaTypes.ANIME.value,
+        )

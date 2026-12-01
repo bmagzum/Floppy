@@ -327,7 +327,10 @@ def find_existing_anime_home(user, tmdb_id=None, tvdb_id=None):
         provider_media_type=MediaTypes.TV.value,
     ).values("item_id")
 
+    from app.models.tv import MAL_EPISODE_BACKING_ENTRY_SOURCE
+
     # Grouped anime: a TV row this user tracks, sitting in the anime bucket.
+    # Exclude internal episode-backing TV rows created for active MAL entries.
     grouped = (
         Item.objects.filter(
             Q(id__in=linked_item_ids) | direct_filter,
@@ -335,6 +338,7 @@ def find_existing_anime_home(user, tmdb_id=None, tvdb_id=None):
             library_media_type=MediaTypes.ANIME.value,
             tv__user=user,
         )
+        .exclude(tv__user=user, tv__entry_source=MAL_EPISODE_BACKING_ENTRY_SOURCE)
         .order_by("id")
         .first()
     )
@@ -378,17 +382,39 @@ def _find_flat_anime_by_mapping(user, tmdb_id, tvdb_id):
     if not tracked.exists():
         return None
 
+    mal_ids: set[str] = set()
     try:
-        mal_ids = anime_mappings.get_mal_ids_for_series(
-            anime_mappings.fetch_mapping_data(),
-            tmdb_id=tmdb_id,
-            tvdb_id=tvdb_id,
+        mal_ids.update(
+            anime_mappings.get_mal_ids_for_series(
+                anime_mappings.fetch_mapping_data(),
+                tmdb_id=tmdb_id,
+                tvdb_id=tvdb_id,
+            ),
         )
     except Exception:  # an unreachable mapping must not lose the event
         logger.warning("anime_mapping_unavailable_for_home_lookup", exc_info=True)
+
+    match = tracked.filter(media_id__in=mal_ids).order_by("id").first() if mal_ids else None
+    if match:
+        return match
+
+    try:
+        snapshot = anime_mapping.load_mapping_snapshot()
+        snapshot_mal_ids: set[str] = set()
+        if tmdb_id not in (None, ""):
+            for field in ("tmdb_show_id", "tmdb_id", "tmdb_tv_id"):
+                for record in snapshot.indexes.get(field, {}).get(str(tmdb_id), ()):
+                    snapshot_mal_ids.update(record.get("mal_ids", ()))
+        if tvdb_id not in (None, ""):
+            for record in snapshot.indexes.get("tvdb_id", {}).get(str(tvdb_id), ()):
+                snapshot_mal_ids.update(record.get("mal_ids", ()))
+    except Exception:  # an unreachable snapshot must not lose the event
+        logger.warning("anime_snapshot_unavailable_for_home_lookup", exc_info=True)
         return None
 
-    return tracked.filter(media_id__in=mal_ids).order_by("id").first()
+    if not snapshot_mal_ids:
+        return None
+    return tracked.filter(media_id__in=snapshot_mal_ids).order_by("id").first()
 
 
 def item_uses_grouped_anime(item: Item | None) -> bool:
@@ -1350,37 +1376,73 @@ def _grouped_preview_target(
     ):
         return None
 
-    # Community mapping entries are TVDB-first: most carry a tvdb_id but no
-    # tmdb_*id field at all. Require an exact match when the entry *does*
-    # carry this provider's ID (a real conflict), but don't reject an entry
-    # just because it's silent on this provider - its season/episode-offset
-    # data is still valid, since _provider_season_number/_episode_offset
-    # already fall back to the TVDB fields for TMDB.
-    mapping_entries = anime_mapping.find_entries_for_mal_id(media_id)
-    matching_entries = [
-        entry
-        for entry in mapping_entries
-        if _provider_series_id(entry, provider) in (None, str(provider_media_id))
-    ]
-    if not matching_entries:
-        return None
+    anibridge_ranges = []
+    if provider == Sources.TMDB.value:
+        from integrations.webhooks import anime_mappings
 
-    mapping_entry = matching_entries[0]
-    season_number = _provider_season_number(mapping_entry, provider)
-    episode_offset = _provider_episode_offset(mapping_entry, provider)
-    episode_total = _safe_int((base_metadata.get("details") or {}).get("episodes"))
-    if episode_total is None:
-        episode_total = _safe_int(base_metadata.get("max_progress"))
+        try:
+            anibridge_ranges = anime_mappings.get_tmdb_episode_ranges_for_mal(
+                anime_mappings.fetch_mapping_data(),
+                media_id,
+                tmdb_id=provider_media_id,
+            )
+        except Exception:
+            anibridge_ranges = []
 
-    target = {
-        "season_number": season_number,
-        "episode_offset": episode_offset,
-        "episode_total": episode_total,
-    }
-    if season_number is not None:
-        target["episode_start"] = episode_offset + 1
-        if episode_total is not None:
-            target["episode_end"] = episode_offset + episode_total
+    if anibridge_ranges:
+        first_season = anibridge_ranges[0][1]
+        first_source_start = anibridge_ranges[0][2]
+        last_source_end = anibridge_ranges[-1][3]
+        episode_total = _safe_int((base_metadata.get("details") or {}).get("episodes"))
+        if episode_total is None:
+            episode_total = _safe_int(base_metadata.get("max_progress"))
+        target = {
+            "season_number": first_season,
+            "episode_offset": max(0, first_source_start - 1),
+            "episode_total": episode_total,
+            "episode_start": first_source_start,
+            "anibridge_ranges": [
+                (season_num, src_start, src_end, tgt_start)
+                for _sid, season_num, src_start, src_end, tgt_start in anibridge_ranges
+            ],
+        }
+        if last_source_end is not None:
+            target["episode_end"] = last_source_end
+        elif episode_total is not None:
+            target["episode_end"] = first_source_start - 1 + episode_total
+        season_number = first_season
+    else:
+        # Community mapping entries are TVDB-first: most carry a tvdb_id but no
+        # tmdb_*id field at all. Require an exact match when the entry *does*
+        # carry this provider's ID (a real conflict), but don't reject an entry
+        # just because it's silent on this provider - its season/episode-offset
+        # data is still valid, since _provider_season_number/_episode_offset
+        # already fall back to the TVDB fields for TMDB.
+        mapping_entries = anime_mapping.find_entries_for_mal_id(media_id)
+        matching_entries = [
+            entry
+            for entry in mapping_entries
+            if _provider_series_id(entry, provider) in (None, str(provider_media_id))
+        ]
+        if not matching_entries:
+            return None
+
+        mapping_entry = matching_entries[0]
+        season_number = _provider_season_number(mapping_entry, provider)
+        episode_offset = _provider_episode_offset(mapping_entry, provider)
+        episode_total = _safe_int((base_metadata.get("details") or {}).get("episodes"))
+        if episode_total is None:
+            episode_total = _safe_int(base_metadata.get("max_progress"))
+
+        target = {
+            "season_number": season_number,
+            "episode_offset": episode_offset,
+            "episode_total": episode_total,
+        }
+        if season_number is not None:
+            target["episode_start"] = episode_offset + 1
+            if episode_total is not None:
+                target["episode_end"] = episode_offset + episode_total
 
     if not isinstance(grouped_preview, dict) or season_number is None:
         return target
