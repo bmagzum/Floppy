@@ -1277,6 +1277,18 @@ class BaseWebhookProcessor:
                             source = "IMDB->TMDB"
                             tmdb_id = resolved_tmdb_id
 
+            if not mal_id:
+                from app.services import metadata_resolution as _metadata_resolution
+
+                existing_anime_movie = _metadata_resolution.find_existing_anime_movie_home(
+                    user,
+                    tmdb_id=resolved_tmdb_id,
+                    imdb_id=imdb_id,
+                )
+                if existing_anime_movie is not None:
+                    mal_id = existing_anime_movie.media_id
+                    source = "existing MAL anime movie"
+
             if mal_id:
                 logger.info(
                     "Detected anime movie with MAL ID: %s (via %s)",

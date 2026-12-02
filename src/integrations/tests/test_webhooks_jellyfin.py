@@ -4554,3 +4554,119 @@ class JellyfinAnimeResolutionTests(TestCase):
                 media_id="13916",
             ).exists(),
         )
+
+    @patch(
+        "app.providers.mal.anime",
+        return_value={
+            "media_id": "199",
+            "title": "Spirited Away",
+            "media_type": MediaTypes.ANIME.value,
+            "source": Sources.MAL.value,
+            "image": "/sa-mal.jpg",
+            "max_progress": 1,
+        },
+    )
+    @patch(
+        "integrations.webhooks.anime_mappings.fetch_mapping_data",
+        return_value={"tmdb_movie:129": {"mal:199": {}}},
+    )
+    def test_playback_stop_tmdb_anime_movie_resolves_onto_existing_mal_anime(
+        self, *_mocks
+    ):
+        movie_mal_item = Item.objects.create(
+            media_id="199",
+            source=Sources.MAL.value,
+            media_type=MediaTypes.ANIME.value,
+            library_media_type=MediaTypes.ANIME.value,
+            title="Spirited Away",
+            image="/sa-mal.jpg",
+        )
+        anime_movie = Anime.objects.create(
+            user=self.user,
+            item=movie_mal_item,
+            status=Status.PLANNING.value,
+            progress=0,
+        )
+        payload = {
+            "Event": "PlaybackStop",
+            "PlaybackPositionTicks": 70_000_000_000,
+            "Item": {
+                "Id": "jf-movie-129",
+                "Type": "Movie",
+                "Name": "Spirited Away",
+                "RunTimeTicks": 75_000_000_000,
+                "ProviderIds": {"Tmdb": "129"},
+                "UserData": {"Played": True},
+            },
+        }
+        self.processor.process_payload(payload, self.user)
+
+        anime_movie.refresh_from_db()
+        self.assertEqual(anime_movie.status, Status.COMPLETED.value)
+        self.assertEqual(anime_movie.progress, 1)
+        self.assertFalse(Movie.objects.filter(user=self.user).exists())
+        self.assertFalse(
+            Item.objects.filter(
+                source=Sources.TMDB.value,
+                media_type=MediaTypes.MOVIE.value,
+                media_id="129",
+            ).exists(),
+        )
+
+    @patch(
+        "app.providers.mal.anime",
+        return_value={
+            "media_id": "32281",
+            "title": "Your Name.",
+            "media_type": MediaTypes.ANIME.value,
+            "source": Sources.MAL.value,
+            "image": "/yn-mal.jpg",
+            "max_progress": 1,
+        },
+    )
+    @patch(
+        "integrations.webhooks.anime_mappings.fetch_mapping_data",
+        return_value={"tmdb_movie:372058": {"mal:32281": {}}},
+    )
+    def test_user_data_saved_rating_and_toggle_anime_movie_updates_existing_mal_anime(
+        self, *_mocks
+    ):
+        movie_mal_item = Item.objects.create(
+            media_id="32281",
+            source=Sources.MAL.value,
+            media_type=MediaTypes.ANIME.value,
+            library_media_type=MediaTypes.ANIME.value,
+            title="Your Name.",
+            image="/yn-mal.jpg",
+        )
+        anime_movie = Anime.objects.create(
+            user=self.user,
+            item=movie_mal_item,
+            status=Status.PLANNING.value,
+            progress=0,
+        )
+        payload = {
+            "Event": "UserDataSaved",
+            "SaveReason": "TogglePlayed",
+            "Item": {
+                "Id": "jf-movie-372058",
+                "Type": "Movie",
+                "Name": "Your Name.",
+                "ProviderIds": {"Tmdb": "372058"},
+                "UserData": {"Played": True, "Rating": 9.5},
+            },
+        }
+        self.processor.process_payload(payload, self.user)
+
+        anime_movie.refresh_from_db()
+        self.assertEqual(anime_movie.status, Status.COMPLETED.value)
+        self.assertEqual(anime_movie.progress, 1)
+        self.assertEqual(anime_movie.score, 9.5)
+        self.assertFalse(Movie.objects.filter(user=self.user).exists())
+        self.assertFalse(
+            Item.objects.filter(
+                source=Sources.TMDB.value,
+                media_type=MediaTypes.MOVIE.value,
+                media_id="372058",
+            ).exists(),
+        )

@@ -36,6 +36,7 @@ PLAYBACK_REPORTING_SOURCE = "jellyfin-playback-reporting"
 LIBRARY_BACKFILL_SOURCE = "jellyfin-library-backfill"
 MAX_WARNING_SAMPLES = 20
 MIN_COLUMNS = 9
+_ANIME_MOVIE_DEDUPE_SECONDS = 3600
 _JELLYFIN_PROVIDER_TO_SOURCE = {
     provider: source for source, provider in _SOURCE_TO_JELLYFIN_PROVIDER.items()
 }
@@ -549,7 +550,14 @@ class JellyfinPlaybackReportingImporter:
         window = _playback_window(row, item)
         try:
             if normalized_type == "movie":
-                self._import_movie(row, media_id, source, source_id, window)
+                self._import_movie(
+                    row,
+                    media_id,
+                    source,
+                    source_id,
+                    window,
+                    provider_candidates=candidates,
+                )
             else:
                 self._import_episode(
                     row,
@@ -575,7 +583,20 @@ class JellyfinPlaybackReportingImporter:
         source: str,
         source_id: str,
         window: tuple[datetime, datetime],
+        *,
+        provider_candidates: list[tuple[str, str]] | None = None,
     ) -> None:
+        if getattr(self.user, "anime_enabled", False):
+            candidate_map = dict(provider_candidates or [(source, media_id)])
+            anime_movie_item = metadata_resolution.find_existing_anime_movie_home(
+                self.user,
+                tmdb_id=candidate_map.get(Sources.TMDB.value),
+                imdb_id=candidate_map.get(Sources.IMDB.value),
+            )
+            if anime_movie_item is not None:
+                self._import_flat_anime_movie(row, anime_movie_item)
+                return
+
         if MoviePlay.objects.filter(
             movie__user=self.user,
             external_id=source_id,
@@ -608,6 +629,52 @@ class JellyfinPlaybackReportingImporter:
             self.counts[MediaTypes.MOVIE.value] += 1
         else:
             self._skip(f"Line {row.line_number}: already imported.")
+
+    def _import_flat_anime_movie(
+        self,
+        row: PlaybackReportingRow,
+        anime_item: Item,
+    ) -> None:
+        """Resolve an imported Jellyfin movie play onto a tracked MAL Anime entry."""
+        anime = (
+            Anime.objects.filter(user=self.user, item=anime_item)
+            .order_by("id")
+            .first()
+        )
+        if anime is None:
+            anime = Anime(
+                user=self.user,
+                item=anime_item,
+                status=Status.COMPLETED.value,
+                progress=1,
+                end_date=row.date_created,
+                entry_source="jellyfin",
+            )
+            anime.save()
+            self.counts[MediaTypes.ANIME.value] = (
+                self.counts.get(MediaTypes.ANIME.value, 0) + 1
+            )
+            return
+
+        if (
+            anime.status == Status.COMPLETED.value
+            and anime.end_date is not None
+            and abs((anime.end_date - row.date_created).total_seconds())
+            <= _ANIME_MOVIE_DEDUPE_SECONDS
+        ):
+            self._skip(f"Line {row.line_number}: already imported.")
+            return
+
+        anime.status = Status.COMPLETED.value
+        anime.progress = max(anime.progress or 0, 1)
+        if anime.end_date is None or row.date_created > anime.end_date:
+            anime.end_date = row.date_created
+        if not anime.entry_source:
+            anime.entry_source = "jellyfin"
+        anime.save()
+        self.counts[MediaTypes.ANIME.value] = (
+            self.counts.get(MediaTypes.ANIME.value, 0) + 1
+        )
 
     def _import_episode(
         self,

@@ -896,12 +896,22 @@ class JellyfinWebhookProcessor(BaseWebhookProcessor):
 
         media_type = self._get_media_type(payload)
         if media_type == MediaTypes.MOVIE.value:
-            item = self._resolve_collection_movie(
-                payload,
-                ids,
-                allow_create=True,
-            )
-            model = Movie
+            item = None
+            if getattr(user, "anime_enabled", False):
+                item = metadata_resolution.find_existing_anime_movie_home(
+                    user,
+                    tmdb_id=ids.get("tmdb_id"),
+                    imdb_id=ids.get("imdb_id"),
+                )
+            if item is not None:
+                model = Anime
+            else:
+                item = self._resolve_collection_movie(
+                    payload,
+                    ids,
+                    allow_create=True,
+                )
+                model = Movie
         elif media_type == MediaTypes.TV.value:
             item = self._resolve_rating_tv_item(payload, ids, user=user)
             model = (

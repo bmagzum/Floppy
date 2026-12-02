@@ -417,6 +417,77 @@ def _find_flat_anime_by_mapping(user, tmdb_id, tvdb_id):
     return tracked.filter(media_id__in=snapshot_mal_ids).order_by("id").first()
 
 
+def find_existing_anime_movie_home(user, tmdb_id=None, imdb_id=None):
+    """Return a tracked MAL Anime Item matching a TMDB/IMDb movie ID, or None."""
+    from django.db.models import Q
+
+    from integrations.webhooks import anime_mappings
+
+    identities = []
+    if tmdb_id not in (None, ""):
+        identities.append((Sources.TMDB.value, str(tmdb_id)))
+    if imdb_id not in (None, ""):
+        identities.append((Sources.IMDB.value, str(imdb_id)))
+    if not identities:
+        return None
+
+    tracked = Item.objects.filter(
+        media_type=MediaTypes.ANIME.value,
+        source=Sources.MAL.value,
+        anime__user=user,
+        anime__migrated_to_item__isnull=True,
+    )
+    if not tracked.exists():
+        return None
+
+    link_filter = Q()
+    for provider, provider_media_id in identities:
+        link_filter |= Q(provider=provider, provider_media_id=provider_media_id)
+    linked_item_ids = ItemProviderLink.objects.filter(
+        link_filter,
+        provider_media_type=MediaTypes.MOVIE.value,
+    ).values("item_id")
+    linked_match = tracked.filter(id__in=linked_item_ids).order_by("id").first()
+    if linked_match:
+        return linked_match
+
+    mal_ids: set[str] = set()
+    try:
+        mapping_data = anime_mappings.fetch_mapping_data()
+        if tmdb_id not in (None, ""):
+            found = anime_mappings.get_mal_id_from_tmdb_movie(mapping_data, tmdb_id)
+            if found is not None:
+                mal_ids.add(str(found))
+        if imdb_id not in (None, ""):
+            found = anime_mappings.get_mal_id_from_imdb(mapping_data, imdb_id)
+            if found is not None:
+                mal_ids.add(str(found))
+    except Exception:
+        logger.warning("anime_movie_mapping_unavailable_for_home_lookup", exc_info=True)
+
+    match = tracked.filter(media_id__in=mal_ids).order_by("id").first() if mal_ids else None
+    if match:
+        return match
+
+    try:
+        snapshot = anime_mapping.load_mapping_snapshot()
+        snapshot_mal_ids: set[str] = set()
+        if tmdb_id not in (None, ""):
+            for field in ("tmdb_movie_id", "tmdb_id"):
+                for record in snapshot.indexes.get(field, {}).get(str(tmdb_id), ()):
+                    snapshot_mal_ids.update(record.get("mal_ids", ()))
+        if imdb_id not in (None, ""):
+            for record in snapshot.indexes.get("imdb_id", {}).get(str(imdb_id), ()):
+                snapshot_mal_ids.update(record.get("mal_ids", ()))
+    except Exception:
+        logger.warning("anime_movie_snapshot_unavailable_for_home_lookup", exc_info=True)
+        return None
+
+    if not snapshot_mal_ids:
+        return None
+    return tracked.filter(media_id__in=snapshot_mal_ids).order_by("id").first()
+
+
 def item_uses_grouped_anime(item: Item | None) -> bool:
     """Return True when an Item is a grouped anime title stored on TV rows."""
     return bool(

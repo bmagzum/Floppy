@@ -851,3 +851,80 @@ class PlaybackReportingAnimeResolutionTests(TestCase):
             1,
             library_media_type=MediaTypes.ANIME.value,
         )
+
+    @patch(
+        "integrations.imports.jellyfin_playback_reporting.decrypt_or_raise",
+        return_value="api-key",
+    )
+    @patch(
+        "app.providers.services.get_media_metadata",
+        return_value={"max_progress": 1, "title": "Spirited Away"},
+    )
+    @patch(
+        "integrations.webhooks.anime_mappings.fetch_mapping_data",
+        return_value={"tmdb_movie:129": {"mal:199": {}}},
+    )
+    @patch("integrations.jellyfin_client.JellyfinClient.iter_library_items")
+    def test_movie_import_resolves_tmdb_anime_movie_onto_existing_mal_anime(
+        self,
+        mock_library,
+        _mock_mappings,
+        _mock_meta,
+        _decrypt,
+    ):
+        from app.models import Anime
+
+        mal_movie_item = Item.objects.create(
+            media_id="199",
+            source=Sources.MAL.value,
+            media_type=MediaTypes.ANIME.value,
+            library_media_type=MediaTypes.ANIME.value,
+            title="Spirited Away",
+        )
+        anime_movie = Anime.objects.create(
+            user=self.user,
+            item=mal_movie_item,
+            status=Status.PLANNING.value,
+            progress=0,
+        )
+        mock_library.return_value = [
+            {
+                "Id": "jf-movie-129",
+                "Type": "Movie",
+                "Name": "Spirited Away",
+                "RunTimeTicks": 75_000_000_000,
+                "ProviderIds": {"Tmdb": "129"},
+                "UserData": {
+                    "Played": True,
+                    "LastPlayedDate": "2026-09-17T20:00:00Z",
+                },
+            },
+        ]
+
+        counts, _warnings = JellyfinPlaybackReportingImporter(
+            self.user,
+            self.account,
+        ).import_data(
+            playback_row(
+                timestamp="2026-09-17 20:00:00.0000000",
+                item_id="jf-movie-129",
+                item_type="Movie",
+                item_name="Spirited Away",
+                duration="7000",
+            ),
+        )
+
+        anime_movie.refresh_from_db()
+        self.assertEqual(anime_movie.status, Status.COMPLETED.value)
+        self.assertEqual(anime_movie.progress, 1)
+        self.assertEqual(counts[MediaTypes.ANIME.value], 1)
+        self.assertEqual(counts[MediaTypes.MOVIE.value], 0)
+        self.assertFalse(Movie.objects.filter(user=self.user).exists())
+        self.assertFalse(MoviePlay.objects.filter(movie__user=self.user).exists())
+        self.assertFalse(
+            Item.objects.filter(
+                source=Sources.TMDB.value,
+                media_type=MediaTypes.MOVIE.value,
+                media_id="129",
+            ).exists(),
+        )
