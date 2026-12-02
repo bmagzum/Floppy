@@ -206,12 +206,32 @@
         }
       }
 
+      function persistCurrentUrlSearch() {
+        const params = new URLSearchParams(window.location.search);
+        ['page', 'fragment', 'bulk_ids', 'load_media_type', 'load_row'].forEach((key) => {
+          params.delete(key);
+        });
+        const query = params.toString();
+        try {
+          if (query) {
+            window.localStorage.setItem(storageKey, query);
+          } else {
+            window.localStorage.removeItem(storageKey);
+          }
+        } catch (error) {
+          // Ignore storage failures (private mode or disabled storage).
+        }
+      }
+
       if (restoreFiltersIfNeeded()) {
         return;
       }
 
       if (hasPersistedParams()) {
-        persistFilters(false);
+        // Persist the URL query directly rather than reading #filter-form before
+        // Alpine has hydrated its x-for / x-model inputs (which would otherwise
+        // overwrite localStorage with only the fallback status=all input).
+        persistCurrentUrlSearch();
       }
 
       document.body.addEventListener('htmx:afterRequest', function(event) {
@@ -223,6 +243,11 @@
 
         const requestConfig = event && event.detail ? event.detail.requestConfig : null;
         if (!requestConfig) {
+          return;
+        }
+        // Never let an outgoing boosted navigation (e.g. clicking a sidebar
+        // Saved View) overwrite the new URL with the previous page's form state.
+        if (requestConfig.boosted) {
           return;
         }
 
@@ -269,6 +294,12 @@
       countBadges.forEach((badge) => {
         badge.textContent = String(count);
       });
+    });
+    document.body.addEventListener('refreshMediaList', function() {
+      const refreshButton = document.getElementById('bulk-tag-refresh');
+      if (refreshButton && window.htmx) {
+        htmx.trigger(refreshButton, 'click');
+      }
     });
     }
   </script>

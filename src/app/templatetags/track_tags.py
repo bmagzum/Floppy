@@ -162,8 +162,12 @@ def episode_track_form(context, media, episode):
     if media is None or episode is None:
         return None
     request = context.get("request")
-    next_path = getattr(request, "path", "") or ""
-    next_query = f"?next={quote(next_path)}" if next_path else ""
+    next_path = (
+        request.get_full_path()
+        if request is not None and hasattr(request, "get_full_path")
+        else getattr(request, "path", "") or ""
+    )
+    next_query = f"?next={quote(next_path, safe='')}" if next_path else ""
     track_time = bool(settings.TRACK_TIME)
     season_number = _field(episode, "season_number", "")
     if season_number == "":

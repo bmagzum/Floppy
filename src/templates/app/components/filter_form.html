@@ -15,15 +15,16 @@
      filter_edit_smart_rules  emit the smart-list edit flag
 {% endcomment %}
 <form id="{{ filter_form_id|default:'filter-form' }}" class="hidden">
-  <input type="hidden" name="sort" x-model="sort">
-  <input type="hidden" name="direction" x-model="direction">
-  <input type="hidden" name="layout" x-model="layout">
+  <input type="hidden" name="sort" value="{{ current_sort|default:'' }}" x-model="sort">
+  <input type="hidden" name="direction" value="{{ current_direction|default:'' }}" x-model="direction">
+  <input type="hidden" name="layout" value="{{ current_layout|default:'' }}" x-model="layout">
   <template x-for="s in statuses" :key="`status-${s}`">
     <input type="hidden" name="status" :value="s">
   </template>
   <input type="hidden"
          name="status"
          value="all"
+         {% if current_status or media_list_filter_state.statuses %}disabled{% endif %}
          :disabled="statuses.length > 0">
   <input type="hidden" name="rating" x-model="rating">
   {% if filter_show_ranges %}
@@ -68,7 +69,7 @@
            x-model="date_added_within_unit">
   {% endif %}
   <input type="hidden" name="release" x-model="release">
-  <input type="hidden" name="source" x-model="source">
+  <input type="hidden" name="source" value="{{ current_source|default:'' }}" x-model="source">
   {% if filter_data.media_statuses %}
     <input type="hidden" name="media_status" x-model="media_status">
   {% endif %}
@@ -95,7 +96,7 @@
   <template x-for="t in selectedTags" :key="`tag-${t}`">
     <input type="hidden" name="tag" :value="t">
   </template>
-  <input type="hidden" name="tag" value="" :disabled="selectedTags.length > 0">
+  <input type="hidden" name="tag" value="" {% if current_tag or media_list_filter_state.tags %}disabled{% endif %} :disabled="selectedTags.length > 0">
   <input type="hidden" name="tag_mode" x-model="tagMode">
   <input type="hidden"
          name="{{ filter_search_name|default:'search' }}"

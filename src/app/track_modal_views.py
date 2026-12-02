@@ -2,7 +2,7 @@ import json
 import logging
 from contextlib import suppress
 from datetime import UTC, date
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 from django import forms
@@ -76,6 +76,28 @@ class _DummyPodcastWrapper:
     @property
     def has_in_progress_entry(self):
         return False
+
+
+def _resolve_return_url(request, return_url=None):
+    """Return the normalized return URL, falling back to same-host HX-Current-URL."""
+    raw = (
+        return_url
+        if return_url is not None
+        else (
+            request.GET.get("return_url")
+            or request.GET.get("next")
+            or request.POST.get("return_url", "")
+            or request.POST.get("next", "")
+        )
+    )
+    if not raw:
+        hx_current = (request.headers.get("HX-Current-URL") or "").strip()
+        if hx_current and helpers.safe_return_url(request, hx_current, fallback="") == hx_current:
+            from urllib.parse import urlparse
+
+            parsed = urlparse(hx_current)
+            raw = parsed._replace(scheme="", netloc="").geturl()
+    return helpers.normalize_navigation_url(raw)
 
 
 def bulk_episode_form_initial_data(return_url, domain):
@@ -301,7 +323,8 @@ def _bulk_episode_presentation(
     }
     action = formaction
     if return_url:
-        action = f"{action}?next={return_url}"
+        encoded_return_url = quote(helpers.normalize_navigation_url(return_url), safe="")
+        action = f"{action}?next={encoded_return_url}"
     errors = {
         name: " ".join(str(message) for message in messages)
         for name, messages in form.errors.items()
@@ -1457,13 +1480,7 @@ def _render_standard_track_modal(
         season_number=int(season_number) if is_season_modal else None,
     )
     episode_plays_tab_available = bool(episode_plays_domain)
-    if return_url is None:
-        return_url = (
-            request.GET.get("return_url")
-            or request.GET.get("next")
-            or request.POST.get("return_url", "")
-            or request.POST.get("next", "")
-        )
+    return_url = _resolve_return_url(request, return_url)
     home_row_id = (
         request.GET.get("home_row_id") or request.POST.get("home_row_id") or ""
     )
@@ -1564,17 +1581,20 @@ def _render_standard_track_modal(
         "general_hidden_fields": hidden_fields,
         "general_fields": general_fields,
         "general_submit_formaction": (
-            f"{reverse('episode_save')}?next={return_url}"
+            f"{reverse('episode_save')}?next={quote(helpers.normalize_navigation_url(return_url), safe='')}"
             if media_type == MediaTypes.EPISODE.value
             else (
-                f"{reverse('media_save')}?next={return_url}"
+                f"{reverse('media_save')}?next={quote(helpers.normalize_navigation_url(return_url), safe='')}"
                 + (f"&home_row_id={home_row_id}" if home_row_id else "")
             )
         ),
-        "general_delete_formaction": f"{reverse('media_delete')}?next={return_url}",
+        "general_delete_formaction": (
+            f"{reverse('media_delete')}?next="
+            f"{quote(helpers.normalize_navigation_url(return_url), safe='')}"
+        ),
         "general_rewatch_formaction": (
             f"{reverse('media_rewatch')}?action={rewatch_action['action']}"
-            f"&next={return_url}"
+            f"&next={quote(helpers.normalize_navigation_url(return_url), safe='')}"
             if rewatch_action
             else ""
         ),
@@ -1728,13 +1748,7 @@ def _render_podcast_show_track_modal(
     from app.models import PodcastShowTracker
 
     tracker = PodcastShowTracker.objects.filter(user=request.user, show=show).first()
-    if return_url is None:
-        return_url = (
-            request.GET.get("return_url")
-            or request.GET.get("next")
-            or request.POST.get("return_url", "")
-            or request.POST.get("next", "")
-        )
+    return_url = _resolve_return_url(request, return_url)
     home_row_id = (
         request.GET.get("home_row_id") or request.POST.get("home_row_id") or ""
     )
@@ -1791,11 +1805,13 @@ def _render_podcast_show_track_modal(
         "general_hidden_fields": field_groups["hidden_fields"],
         "general_fields": field_groups["general_fields"],
         "general_submit_formaction": (
-            f"{reverse('podcast_show_save')}?next={return_url}"
+            f"{reverse('podcast_show_save')}?next="
+            f"{quote(helpers.normalize_navigation_url(return_url), safe='')}"
             + (f"&home_row_id={home_row_id}" if home_row_id else "")
         ),
         "general_delete_formaction": (
-            f"{reverse('podcast_show_delete')}?next={return_url}"
+            f"{reverse('podcast_show_delete')}?next="
+            f"{quote(helpers.normalize_navigation_url(return_url), safe='')}"
         ),
         "general_existing_instance": tracker,
         "image_field": None,

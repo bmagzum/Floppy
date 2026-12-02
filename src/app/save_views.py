@@ -11,7 +11,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.db.models import prefetch_related_objects
 from django.http import HttpResponse, HttpResponseBadRequest
-from django.shortcuts import get_object_or_404, redirect, render
+from django.shortcuts import get_object_or_404, render
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
@@ -301,10 +301,21 @@ def media_save(request):
     media = instance
     is_htmx = bool(request.headers.get("HX-Request"))
     track_form_id = request.POST.get("track_form_id") or (f"track-form-{uuid4().hex}")
-    return_url = quote(
-        request.GET.get("next") or request.POST.get("return_url") or "",
-        safe="",
+    raw_return_url = (
+        request.GET.get("next")
+        or request.POST.get("next")
+        or request.POST.get("return_url")
+        or ""
     )
+    if not raw_return_url:
+        hx_current = (request.headers.get("HX-Current-URL") or "").strip()
+        if (
+            hx_current
+            and helpers.safe_return_url(request, hx_current, fallback="") == hx_current
+        ):
+            parsed_current = urlparse(hx_current)
+            raw_return_url = parsed_current._replace(scheme="", netloc="").geturl()
+    return_url = quote(helpers.normalize_navigation_url(raw_return_url), safe="")
     home_row_id = request.GET.get("home_row_id") or ""
     old_status = getattr(instance, "status", None) if instance_id else None
     action_verb = "Added" if not instance_id else "Updated"
@@ -564,6 +575,11 @@ def media_save(request):
             }
             if home_row_id and instance_id and old_status != media.status:
                 htmx_trigger["refreshHomeRow"] = {"rowId": int(home_row_id)}
+            normalized_return = helpers.normalize_navigation_url(raw_return_url)
+            if normalized_return.startswith("/medialist/") and (
+                not instance_id or old_status != media.status
+            ):
+                htmx_trigger["refreshMediaList"] = True
             htmx_trigger["floppyCardUpdate"] = card_update_event(
                 media.item,
                 media,
@@ -1541,7 +1557,7 @@ def episode_bulk_save(request):
             )
             return response
         messages.error(request, gettext("Start and end dates are required."))
-        return redirect(helpers.safe_return_url(request, request.POST.get("return_url")))
+        return helpers.redirect_back(request)
 
     try:
         first_season_number = int(request.POST["first_season_number"])
@@ -1561,7 +1577,7 @@ def episode_bulk_save(request):
             )
             return response
         messages.error(request, gettext("Invalid episode range."))
-        return redirect(helpers.safe_return_url(request, request.POST.get("return_url")))
+        return helpers.redirect_back(request)
 
     episode_count = max(int(request.POST.get("episode_count") or 0), 0)
     write_mode = request.POST.get("write_mode", "add")
@@ -1613,4 +1629,4 @@ def episode_bulk_save(request):
         request,
         gettext("Adding plays to %(value_1)s episodes.") % {"value_1": episode_count},
     )
-    return redirect(helpers.safe_return_url(request, request.POST.get("return_url")))
+    return helpers.redirect_back(request)

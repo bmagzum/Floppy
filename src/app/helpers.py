@@ -218,31 +218,36 @@ def safe_return_url(request, destination, fallback="/"):
 
 
 def redirect_back(request):
-    """Redirect to the previous page, removing the 'page' parameter if present."""
-    next_url = normalize_navigation_url(
-        request.GET.get("next") or request.POST.get("next"),
+    """Redirect to the previous page, removing transient params while preserving filters."""
+    raw_next = (
+        request.GET.get("next")
+        or request.POST.get("next")
+        or request.POST.get("return_url")
+        or ""
     )
+    if not raw_next:
+        hx_current_url = (request.headers.get("HX-Current-URL") or "").strip()
+        if hx_current_url and url_has_allowed_host_and_scheme(
+            hx_current_url,
+            allowed_hosts={request.get_host()},
+            require_https=request.is_secure(),
+        ):
+            parsed_current = urlparse(hx_current_url)
+            raw_next = parsed_current._replace(scheme="", netloc="").geturl()
+
+    next_url = normalize_navigation_url(raw_next)
     if url_has_allowed_host_and_scheme(next_url, None):
-        # Parse the URL
         parsed_url = urlparse(next_url)
 
-        # Get the query parameters and remove params we don't want
-        query_params = {
-            k: v
+        # Keep repeated query parameters (e.g. multiple tag/status/genre values).
+        stripped_keys = {"page", "load_media_type", "load_row", "fragment"}
+        query_pairs = [
+            (k, v)
             for k, v in parse_qsl(parsed_url.query, keep_blank_values=True)
-            if not k.startswith("org.htmx.")
-        }
-        query_params.pop("page", None)
-        query_params.pop("load_media_type", None)
-        query_params.pop("load_row", None)
-        query_params.pop("fragment", None)
+            if not k.startswith("org.htmx.") and k not in stripped_keys
+        ]
 
-        # Reconstruct the URL
-        new_query = urlencode(query_params)
-        new_parts = list(parsed_url)
-        new_parts[4] = new_query  # index 4 is the query part
-
-        # Convert back to a URL string
+        new_query = urlencode(query_pairs)
         clean_url = iri_to_uri(parsed_url._replace(query=new_query).geturl())
 
         return HttpResponseRedirect(clean_url)
