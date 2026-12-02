@@ -650,6 +650,11 @@ urlpatterns = [
         name="bulk_status_update",
     ),
     path(
+        "bulk/delete",
+        views.bulk_delete,
+        name="bulk_delete",
+    ),
+    path(
         "bulk/plays",
         views.bulk_show_plays_start,
         name="bulk_show_plays_start",

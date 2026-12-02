@@ -186,6 +186,36 @@ function JobCard({ config, job, palette }) {
 }
 
 // ---- dialogs that start a job ---------------------------------------------
+function DeleteDialog({ request, config, close, palette }) {
+  const [busy, setBusy] = useState(false);
+  const count = request.itemIds.length;
+  const deleteUrl = request.deleteUrl || config.deleteUrl;
+  const csrfToken = request.csrfToken || config.csrfToken;
+
+  async function confirmDelete() {
+    if (!count || busy || !deleteUrl) return;
+    setBusy(true);
+    try {
+      const body = new URLSearchParams();
+      body.set('item_ids', request.itemIds.join(','));
+      const data = await post(deleteUrl, csrfToken, body);
+      notify(data.message || `Deleted ${plural(count, 'item')}.`);
+      close();
+      window.dispatchEvent(new CustomEvent('bulk-actions-done'));
+      finished();
+    } catch (error) {
+      notify(error.message || 'Could not delete the selected items.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <BulkActionDialog open title="Delete selected"
+    description={`Remove ${plural(count, 'item')} from your library? This deletes your tracking records for these items and cannot be undone.`}
+    confirmLabel="Delete selected" cancelLabel="Cancel" busy={busy} palette={palette}
+    onConfirm={confirmDelete} onClose={close} />;
+}
+
 function StatusDialog({ request, close, start, palette }) {
   const count = request.itemIds.length;
   const description = request.status === 'no_status'
@@ -308,6 +338,8 @@ function Adapter({ config }) {
   return <>
     {request?.kind === 'status' && <StatusDialog request={request} palette={palette} close={() => setRequest(null)}
       start={() => runStatus(config, newJob({ kind: 'status', phase: 'working', status: request.status, statusLabel: request.statusLabel }))} />}
+    {request?.kind === 'delete' && <DeleteDialog request={request} config={config} palette={palette}
+      close={() => setRequest(null)} />}
     {request?.kind === 'tag' && <TagDialog request={request} palette={palette}
       close={() => setRequest(null)} />}
     {request?.kind === 'plays' && <PlaysDialog request={request} close={() => setRequest(null)} palette={palette}

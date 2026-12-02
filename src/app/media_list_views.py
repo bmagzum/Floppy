@@ -3841,6 +3841,7 @@ def media_list(request, media_type):
                 if use_sql_media_pagination
                 else ""
             ),
+            delete_url=reverse("bulk_delete"),
         )
 
     if route_media_type == MediaTypes.VIDEO.value and context.get("bulk_action_data"):

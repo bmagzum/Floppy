@@ -301,6 +301,7 @@ Status: `Partial / coexisting`
 - `expo/app/surfaces/LibrarySettings.jsx`, `expo/app/surfaces/LibrarySettings.ios.jsx`, `expo/app/surfaces/LibrarySettingsGear.jsx` (the media list settings menu: header gear everywhere, a system Liquid Glass bottom-toolbar menu on the iOS side rail)
 - `expo/app/surfaces/LibraryGrid.jsx`
 - `expo/app/surfaces/LibraryBulkActions.jsx`
+- `frontend/ui/BulkActions.jsx`, `frontend/ui/BulkActionBar.web.jsx`, `frontend/ui/mountBulkToolbar.jsx`, `frontend/ui/mountBulkActions.jsx` (`BULK` library multi-select toolbar and confirmation dialogs, including `Delete selected` -> `/bulk/delete`; web bundle built; browser/iOS/Android runtime verification unverified)
 - `expo/app/data/libraryTransport.js`
 - `expo/app/data/libraryTransportCore.js`
 - `src/api/fork_views_library.py`
@@ -417,6 +418,7 @@ Status: `Partial / coexisting`
 
 - `frontend/ui/BulkActions.jsx`
 - `expo/app/surfaces/LibraryBulkActions.jsx`
+- `frontend/ui/BulkActions.jsx`, `frontend/ui/BulkActionBar.web.jsx`, `frontend/ui/mountBulkToolbar.jsx`, `frontend/ui/mountBulkActions.jsx` (`BULK` library multi-select toolbar and confirmation dialogs, including `Delete selected` -> `/bulk/delete`; web bundle built; browser/iOS/Android runtime verification unverified)
 - `expo/app/data/libraryTransportCore.js`
 
 - `src/static/js/bulkSelection.js`

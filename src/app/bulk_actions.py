@@ -53,6 +53,7 @@ def build_bulk_action_data(
     collection_url: str,
     tag_url: str,
     select_all_url: str = "",
+    delete_url: str = "",
 ) -> dict:
     """Return JSON-serializable configuration for the bulk-action controller."""
     from lists.models import CustomList
@@ -63,6 +64,7 @@ def build_bulk_action_data(
         "collectionUrl": collection_url,
         "tagUrl": tag_url,
         "selectAllUrl": select_all_url,
+        "deleteUrl": delete_url,
         "csrfToken": get_token(request),
         "statuses": [
             {"value": value, "label": str(label)}
@@ -150,5 +152,88 @@ def apply_bulk_status(
             continue
 
         result["created" if created else "updated"] += 1
+
+    return result
+
+
+def apply_bulk_delete(
+    user,
+    item_ids: list[int],
+) -> dict[str, int]:
+    """Delete user-scoped tracking rows for the selected items, matching media_delete."""
+    from app import cache_utils, history_cache
+    from app.models import MediaTypes
+
+    items_by_id = Item.objects.in_bulk(item_ids)
+    result = {"deleted": 0, "skipped": 0}
+    affected_media_types: set[str] = set()
+    history_day_keys: set[str] = set()
+
+    for item_id in item_ids:
+        item = items_by_id.get(item_id)
+        if item is None:
+            result["skipped"] += 1
+            continue
+
+        model = _media_model_for_item(item)
+        if model is None:
+            result["skipped"] += 1
+            continue
+
+        try:
+            with transaction.atomic():
+                instances = list(model.objects.filter(user=user, item=item))
+                if not instances:
+                    result["skipped"] += 1
+                    continue
+                for instance in instances:
+                    start_date = getattr(instance, "start_date", None)
+                    end_date = getattr(instance, "end_date", None)
+                    created_at = getattr(instance, "created_at", None)
+                    if item.media_type in (
+                        MediaTypes.GAME.value,
+                        MediaTypes.BOARDGAME.value,
+                    ):
+                        history_day_keys.update(
+                            history_cache.history_day_keys_for_range(
+                                start_date or end_date,
+                                end_date or start_date,
+                            ),
+                        )
+                    else:
+                        day_key = history_cache.history_day_key(
+                            end_date or start_date or created_at,
+                        )
+                        if day_key:
+                            history_day_keys.add(day_key)
+                    instance.delete()
+                affected_media_types.add(item.media_type)
+                if item.library_media_type:
+                    affected_media_types.add(item.library_media_type)
+        except Exception:
+            logger.exception(
+                "Bulk delete failed for item_id=%s media_type=%s user_id=%s",
+                item.id,
+                item.media_type,
+                user.id,
+            )
+            result["skipped"] += 1
+            continue
+
+        result["deleted"] += 1
+
+    if affected_media_types:
+        cache_utils.clear_library_view_caches(
+            user.id,
+            media_types=tuple(sorted(affected_media_types)),
+        )
+    if history_day_keys:
+        history_cache.invalidate_history_days(
+            user.id,
+            day_keys=sorted(history_day_keys),
+            logging_styles=("sessions", "repeats"),
+            reason="bulk_delete",
+            force=True,
+        )
 
     return result

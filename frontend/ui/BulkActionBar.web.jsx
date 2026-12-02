@@ -32,6 +32,9 @@ const glyphs = {
     <circle cx="7.5" cy="7.5" r=".5" fill="currentColor" /></Glyph>,
   more: <Glyph><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" />
     <circle cx="5" cy="12" r="1" /></Glyph>,
+  trash: <Glyph><path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+    <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /><line x1="10" x2="10" y1="11" y2="17" />
+    <line x1="14" x2="14" y1="11" y2="17" /></Glyph>,
   check: <Glyph><path d="M20 6 9 17l-5-5" /></Glyph>,
   close: <Glyph><path d="M18 6 6 18" /><path d="m6 6 12 12" /></Glyph>,
 };
@@ -47,7 +50,8 @@ export function BulkActionBar({ count, actions = [], disabled = false, deselectD
       {actions.map(action => action.items
         ? <ActionMenu key={action.key} icon={glyphs[action.icon]} label={action.label} disabled={disabled}
           items={action.items} empty={action.empty} palette={menuPalette} />
-        : <Button key={action.key} type="button" secondary disabled={disabled}
+        : <Button key={action.key} type="button" secondary={action.tone !== 'danger'}
+          danger={action.tone === 'danger'} disabled={disabled}
           aria-label={action.label} title={action.label} onClick={action.onSelect}
           attrs={action.showLabel ? { style: { width: 'auto', flexShrink: 0, paddingInline: 10, whiteSpace: 'nowrap', gap: 6 } } : undefined}>
           {glyphs[action.icon]}{action.showLabel ? <span>{action.label}</span> : null}

@@ -59,6 +59,23 @@ def bulk_status_update(request):
 
 @login_required
 @require_POST
+def bulk_delete(request):
+    """Remove selected tracked items from the authenticated user's library."""
+    item_ids = bulk_actions.posted_item_ids(request.POST)
+    if not item_ids:
+        return _missing_item_ids_response()
+
+    result = bulk_actions.apply_bulk_delete(request.user, item_ids)
+    result["success"] = True
+    result["message"] = (
+        f"Deleted {result['deleted']} item(s)."
+        + (f" {result['skipped']} skipped." if result["skipped"] else "")
+    )
+    return JsonResponse(result)
+
+
+@login_required
+@require_POST
 def bulk_collection_quick_add(request):
     """Quick-add selected Items to the user's collection."""
     item_ids = bulk_actions.posted_item_ids(request.POST)

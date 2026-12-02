@@ -95,6 +95,10 @@ function Toolbar({ config }) {
       key: 'game', icon: 'game', label: 'Assign game', showLabel: true,
       onSelect: () => open({ kind: 'game', url: config.videoGameUrl, csrfToken: config.csrfToken }),
     }] : []),
+    ...(config.deleteUrl ? [{
+      key: 'delete', icon: 'trash', label: 'Delete selected', tone: 'danger',
+      onSelect: () => open({ kind: 'delete', deleteUrl: config.deleteUrl, csrfToken: config.csrfToken }),
+    }] : []),
     { key: 'more', icon: 'more', label: 'More actions',
       items: [{ label: 'Add Plays to History', onSelect: () => open({ kind: 'plays' }) }] },
   ];
